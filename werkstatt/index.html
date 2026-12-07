@@ -371,7 +371,7 @@ const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); whi
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m4-2";
+const APP_VERSION = "m4-3";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -801,15 +801,41 @@ function parseDayMd(text, name) {
 }
 
 const IMG_RE = /(?:^|\D)(\d{1,2})\.(jpe?g|png|webp)$/i; // 01.jpg, tag-01.jpg, Tag 1.png
+function sniffImage(u8) {
+  const a = (i, ...b) => b.every((x, k) => u8[i + k] === x);
+  if (a(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (a(0, 0x89, 0x50, 0x4e, 0x47)) return "image/png";
+  if (a(0, 0x52, 0x49, 0x46, 0x46) && a(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+  if (a(0, 0x47, 0x49, 0x46)) return "image/gif";
+  if (a(4, 0x66, 0x74, 0x79, 0x70)) { const t = String.fromCharCode(...u8.slice(8, 12)); return /hei|hev|mif|msf/.test(t) ? "image/heic" : /avi/.test(t) ? "image/avif" : null; }
+  return null;
+}
+function loadImg(url) {
+  return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error("nicht lesbar")); im.src = url; });
+}
 async function processImage(file) {
-  const bmp = await createImageBitmap(file);
-  const side = Math.min(bmp.width, bmp.height), sx = (bmp.width - side) / 2, sy = (bmp.height - side) / 2;
+  const u8 = new Uint8Array(await file.arrayBuffer());
+  if (!u8.length) throw new Error("leere Datei");
+  const head = new TextDecoder().decode(u8.slice(0, 120));
+  if (/git-lfs/.test(head)) throw new Error("liegt in Git LFS (nur Verweis, kein Bild)");
+  if (/^\s*[<{]/.test(head)) throw new Error("kein Bild (Text/HTML statt Bilddaten)");
+  const type = sniffImage(u8);
+  if (!type) throw new Error("unbekanntes Bildformat");
+  const url = URL.createObjectURL(new Blob([u8], { type }));
+  let src;
+  try { src = await loadImg(url); }
+  catch { try { src = await createImageBitmap(new Blob([u8], { type })); } catch { throw new Error(type === "image/heic" ? "HEIC wird hier nicht unterstützt – bitte als JPG speichern" : "Format " + type.slice(6).toUpperCase() + " lässt sich nicht öffnen"); } }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  const w = src.naturalWidth || src.width, hh = src.naturalHeight || src.height;
+  if (!w || !hh) throw new Error("Bild ohne Größe");
+  const side = Math.min(w, hh), sx = (w - side) / 2, sy = (hh - side) / 2;
   const big = document.createElement("canvas"); big.width = big.height = 768;
-  big.getContext("2d").drawImage(bmp, sx, sy, side, side, 0, 0, 768, 768);
+  big.getContext("2d").drawImage(src, sx, sy, side, side, 0, 0, 768, 768);
   const blob = await new Promise((r) => big.toBlob(r, "image/jpeg", 0.82));
+  if (!blob) throw new Error("Umrechnen fehlgeschlagen");
   const full = b64u(new Uint8Array(await blob.arrayBuffer()));
   const tiny = document.createElement("canvas"); tiny.width = tiny.height = 8;
-  tiny.getContext("2d").drawImage(bmp, sx, sy, side, side, 0, 0, 8, 8);
+  tiny.getContext("2d").drawImage(src, sx, sy, side, side, 0, 0, 8, 8);
   return { full, thumb: tiny.toDataURL("image/png") };
 }
 
@@ -837,12 +863,19 @@ async function importContent(file) {
       }
     }
     S.images = S.images || {};
+    const failed = []; let okPics = 0;
     for (const f of pics) {
       const d = Number(f.name.split("/").pop().match(IMG_RE)[1]);
-      if (d >= 1 && d <= 24) S.images[d] = await processImage(f);
+      if (d < 1 || d > 24) continue;
+      try { S.images[d] = await processImage(f); okPics++; }
+      catch (e) { failed.push(f.name.split("/").pop() + ": " + e.message); }
     }
     S.daykeysFor = null; S.contentImportedAt = Date.now(); await save();
-    toast((days ? Object.keys(days).length + " Tage" : "") + (days && pics.length ? " und " : "") + (pics.length ? pics.length + " Bilder" : "") + " importiert ✨", 4000);
+    toast((days ? Object.keys(days).length + " Tage" : "") + (days && okPics ? " und " : "") + (okPics ? okPics + " Bilder" : "") + " importiert ✨", 4000);
+    let closeF; if (failed.length) closeF = sheet(h("h3", {}, failed.length + (failed.length === 1 ? " Bild" : " Bilder") + " nicht übernommen"),
+      h("p", { class: "small muted" }, "Alles andere ist importiert. Diese Dateien bitte prüfen (am besten als JPG speichern) und erneut laden:"),
+      h("ul", { class: "small" }, ...failed.map((x) => h("li", {}, x))),
+      h("button", { onclick: () => closeF() }, "OK"));
     if (days && S.her) await uploadDaykeys(true);
     render(); return true;
   } catch (e) { toast("Import fehlgeschlagen: " + e.message, 7000); return false; }
