@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Werkstatt">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://kalender27-worker-test.solitary-bird-2ffc.workers.dev; manifest-src 'self'; worker-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://kalender27-worker-test.solitary-bird-2ffc.workers.dev https://api.github.com; manifest-src 'self'; worker-src 'self'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
@@ -371,7 +371,7 @@ const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); whi
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m4-1";
+const APP_VERSION = "m4-2";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -746,7 +746,15 @@ function viewContent() {
     h("div", { class: "card stack" },
       h("h3", {}, "1 · Inhalte importieren"),
       h("p", { class: "small muted" }, "Alle tag-*.md und Bilder (01.jpg … 24.jpg) aus dem privaten Inhalte-Repo auf einmal auswählen. Nur Bilder auswählen geht auch. Alles bleibt hier im Editor, verschlüsselt mit deiner PIN."),
-      file, h("button", { onclick: () => importContent(file) }, "Importieren"),
+      S.gh && S.gh.token
+        ? h("div", { class: "stack" },
+            h("button", { onclick: (e) => loadFromRepo(e.currentTarget) }, "Aus Repo laden"),
+            h("p", { class: "small muted" }, "Repo: " + (S.gh.owner ? S.gh.owner + "/" : "") + S.gh.repo + (S.gh.loadedAt ? " · zuletzt geladen: " + fmt(S.gh.loadedAt) : ""), " ",
+              h("button", { class: "quiet", onclick: connectRepo }, "Ändern"), " ",
+              h("button", { class: "quiet", onclick: async () => { S.gh = null; await save(); render(); toast("Schlüssel entfernt."); } }, "Schlüssel entfernen")))
+        : h("button", { class: "ghost", onclick: connectRepo }, "Mit privatem Repo verbinden"),
+      h("details", {}, h("summary", { class: "small muted" }, "Oder Dateien von Hand auswählen"),
+        h("div", { class: "stack", style: "margin-top:.5rem" }, file, h("button", { class: "ghost", onclick: () => importContent(file) }, "Importieren"))),
       days ? h("p", { class: "small" }, h("span", { class: "pill ok" }, days + " Tage"), " ", imgs ? h("span", { class: "pill ok" }, imgs + " Bilder") : h("span", { class: "pill" }, "keine Bilder"), " importiert") : ""),
     h("div", { class: "card stack" },
       h("h3", {}, "2 · content.enc erstellen"),
@@ -836,8 +844,62 @@ async function importContent(file) {
     S.daykeysFor = null; S.contentImportedAt = Date.now(); await save();
     toast((days ? Object.keys(days).length + " Tage" : "") + (days && pics.length ? " und " : "") + (pics.length ? pics.length + " Bilder" : "") + " importiert ✨", 4000);
     if (days && S.her) await uploadDaykeys(true);
-    render();
-  } catch (e) { toast("Import fehlgeschlagen: " + e.message, 7000); }
+    render(); return true;
+  } catch (e) { toast("Import fehlgeschlagen: " + e.message, 7000); return false; }
+}
+
+// ---------- Laden aus dem privaten Inhalte-Repo (GitHub-API, nur Lesen) ----------
+async function gh(path, raw) {
+  const r = await fetch("https://api.github.com" + path, { cache: "no-store", headers: {
+    Authorization: "Bearer " + S.gh.token, Accept: raw ? "application/vnd.github.raw" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
+  if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
+  return raw ? r.blob() : r.json();
+}
+function ghError(e) {
+  if (e.status === 401) return "Schlüssel ungültig oder abgelaufen.";
+  if (e.status === 403) return "Kein Zugriff (Rechte des Schlüssels prüfen: Contents → Read-only).";
+  if (e.status === 404) return "Repo nicht gefunden – Name prüfen und ob der Schlüssel für dieses Repo freigegeben ist.";
+  return e instanceof TypeError ? "GitHub nicht erreichbar (Netz?)." : e.message;
+}
+function connectRepo() {
+  const repo = h("input", { placeholder: "Repo-Name", value: (S.gh && S.gh.repo) || "advent2027-inhalte", autocomplete: "off" });
+  const tok = h("input", { type: "password", placeholder: "GitHub-Schlüssel (github_pat_…)", autocomplete: "off" });
+  const close = sheet(h("h3", {}, "Privates Repo verbinden"),
+    h("p", { class: "small muted" }, "Fine-grained token, nur für dieses Repo, nur „Contents: Read-only“. Er wird nur hier gespeichert, verschlüsselt mit deiner PIN, und ist nicht im Backup enthalten."),
+    repo, h("div", { style: "height:.5rem" }), tok,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async (e) => {
+        const t = tok.value.trim() || (S.gh && S.gh.token); if (!t) return toast("Bitte den Schlüssel einfügen.");
+        const btn = e.currentTarget, prev = S.gh; S.gh = { repo: repo.value.trim(), token: t };
+        btn.disabled = true;
+        try {
+          S.gh.owner = (await gh("/user")).login;
+          await gh(`/repos/${S.gh.owner}/${S.gh.repo}`);
+          await save(); close(); render(); toast("Verbunden ✨");
+        } catch (err) { S.gh = prev; btn.disabled = false; toast(ghError(err), 6000); }
+      } }, "Prüfen & speichern"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+async function loadFromRepo(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "Lade …"; }
+  try {
+    const base = `/repos/${S.gh.owner}/${S.gh.repo}/contents`;
+    const root = await gh(base);
+    const mds = root.filter((f) => f.type === "file" && /^tag-\d{1,2}\.md$/i.test(f.name));
+    let pics = [];
+    try { pics = (await gh(base + "/bilder")).filter((f) => f.type === "file" && IMG_RE.test(f.name)); }
+    catch (e) { if (e.status !== 404) throw e; }
+    if (!mds.length && !pics.length) throw new Error("Keine tag-*.md und keine Bilder im Repo gefunden.");
+    const files = []; let n = 0; const all = [...mds, ...pics];
+    for (const f of all) {
+      if (btn) btn.textContent = `Lade ${++n}/${all.length} …`;
+      const blob = await gh(base + "/" + f.path.split("/").map(encodeURIComponent).join("/"), true);
+      const type = /\.md$/i.test(f.name) ? "text/markdown" : /\.png$/i.test(f.name) ? "image/png" : /\.webp$/i.test(f.name) ? "image/webp" : "image/jpeg";
+      files.push(new File([blob], f.name, { type }));
+    }
+    const ok = await importContent({ files });
+    if (ok) { S.gh.loadedAt = Date.now(); await save(); render(); }
+  } catch (e) { toast("Laden fehlgeschlagen: " + ghError(e), 7000); }
+  finally { if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "Aus Repo laden"; } }
 }
 
 async function buildContent() {
@@ -909,7 +971,7 @@ function exportBackup() {
         if (p1.value.length < 10) return toast("Bitte mindestens 10 Zeichen.");
         if (p1.value !== p2.value) return toast("Die Passwörter sind verschieden.");
         const salt = rand(16); const key = await deriveKey(p1.value, salt, 600000);
-        const file = { kind: "werkstatt-backup", v: 1, env: CONFIG.env, created: new Date().toISOString(), salt: b64u(salt), box: await aesSeal(key, S) };
+        const file = { kind: "werkstatt-backup", v: 1, env: CONFIG.env, created: new Date().toISOString(), salt: b64u(salt), box: await aesSeal(key, { ...S, gh: S.gh ? { ...S.gh, token: null } : null }) };
         close(); download(`werkstatt-backup-${CONFIG.env}-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(file));
         toast("Backup erstellt. Sicher aufbewahren, nicht ins Repo.", 5000);
       } }, "Erstellen"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
