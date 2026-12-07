@@ -350,7 +350,7 @@ async function enablePush(api) {
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m3-2";
+const APP_VERSION = "m3-3";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
   "z. B. ein Kuss, ein Kompliment, ein Lächeln …",
@@ -681,7 +681,7 @@ async function tipRow(d, l, c) {
       h("p", { class: "gold" }, "„" + last.counterText + "“"),
       h("div", { class: "row" },
         h("button", { onclick: () => acceptCounter(last) }, "Das nehme ich"),
-        h("button", { class: "quiet", onclick: () => { last.status = "superseded"; save(); compose(d, l, c); } }, "Eigenes Angebot")));
+        h("button", { class: "quiet", onclick: () => { last.status = "superseded"; last.counterKey = null; save(); compose(d, l, c); } }, "Eigenes Angebot")));
     return row;
   }
   if (last && last.status === "rejected" && last.note) body.append(h("p", { class: "small" }, "„" + last.note + "“"));
@@ -756,6 +756,14 @@ async function withdraw(offerId) {
   toast("Zurückgezogen. Ganz entspannt."); rerender();
 }
 async function acceptCounter(o) {
+  if (o.counterKey) {
+    S.tipKeys[o.day + "-" + o.level] = o.counterKey;
+    o.status = "accepted"; o.text = o.counterText; o.counterKey = null;
+    S.vouchers.push({ id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() });
+    await queue({ type: "counterAccepted", offerId: o.offerId, text: o.text });
+    toast(`Abgemacht ✨ Tipp ${o.level} ist freigeschaltet.`); rerender();
+    return;
+  }
   o.status = "superseded"; await save();
   await sendOffer(o.day, o.level, o.counterText, false);
 }
@@ -836,7 +844,7 @@ function handle(msg) {
     if (o) { o.status = "accepted"; o.note = msg.note || ""; if (o.kind !== "freitipp") S.vouchers.push({ id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() }); }
     toast(`Tipp ${msg.level} für Tag ${msg.day} ist freigeschaltet ✨`);
   } else if (o && o.status === "open") {
-    if (msg.result === "counter") { o.status = "counter"; o.note = msg.note || ""; o.counterText = msg.counterText || ""; toast("Du hast eine Antwort auf dein Angebot."); }
+    if (msg.result === "counter") { o.status = "counter"; o.note = msg.note || ""; o.counterText = msg.counterText || ""; o.counterKey = msg.tipKey || null; toast("Du hast eine Antwort auf dein Angebot."); }
     if (msg.result === "reject") { o.status = "rejected"; o.note = msg.note || ""; toast("Du hast eine Antwort auf dein Angebot."); }
   }
 }

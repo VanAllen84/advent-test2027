@@ -325,7 +325,7 @@ async function enablePush(api) {
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m3-2";
+const APP_VERSION = "m3-3";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -510,7 +510,7 @@ function viewInbox() {
   }
   const past = Object.values(S.offers).filter((o) => o.status !== "open").sort((a, b) => b.ts - a.ts).slice(0, 30);
   const label = { accepted: ["angenommen", "ok"], counter: ["Gegenangebot", "wait"], rejected: ["abgelehnt", ""], withdrawn: ["zurückgezogen", ""] };
-  const kindLabel = (o) => o.auto ? " (abwesend, automatisch)" : o.kind === "freitipp" ? " (Frei-Tipp)" : "";
+  const kindLabel = (o) => o.auto ? " (abwesend, automatisch)" : o.kind === "freitipp" ? " (Frei-Tipp)" : o.viaCounter ? " (dein Gegenangebot)" : "";
   return h("div", {}, list,
     past.length ? h("h3", { style: "margin-top:1.6rem" }, "Verlauf") : "",
     ...past.map((o) => h("p", { class: "small" }, h("span", { class: "pill " + ((label[o.status] || [])[1] || "") }, (label[o.status] || [o.status])[0]), ` Tag ${o.day} · Tipp ${o.level}${kindLabel(o)}: „${o.text}“`)),
@@ -529,10 +529,10 @@ function decide(o, kind) {
       h("button", { onclick: async () => {
         if (kind === "counter" && !counter.value.trim()) return toast("Bitte einen Gegenvorschlag eintragen.");
         const msg = { type: "decision", offerId: o.offerId, day: o.day, level: o.level, result: kind, note: note.value.trim() };
-        if (kind === "accept") {
+        if (kind === "accept" || kind === "counter") {
           const tk = S.ck.tip[o.day + "-" + o.level];
           if (!tk) return toast("Für diesen Tag sind noch keine Inhalte importiert.");
-          msg.tipKey = tk;
+          msg.tipKey = tk; // beim Gegenangebot: wird erst frei, wenn sie annimmt
         }
         if (kind === "counter") msg.counterText = counter.value.trim();
         o.status = kind === "accept" ? "accepted" : kind === "counter" ? "counter" : "rejected";
@@ -847,7 +847,7 @@ function viewAbsent() {
   const from = h("input", { type: "date", value: (a && a.from) || today });
   const to = h("input", { type: "date", value: (a && a.to) || today });
   const tasks = [0, 1, 2].map((i) => { const t = h("textarea", { rows: 2 }); t.value = (a && a.tasks && a.tasks[i]) || ABSENT_TASKS[i]; return t; });
-  card.append(h("p", { class: "small muted" }, "Für die gewählten Tage schicke ich ihr die Tipp-Schlüssel vorab. Jede Aufgabe gilt einmal im ganzen Dezember, danach darf sie sich etwas wünschen."),
+  card.append(h("p", { class: "small muted" }, "Gilt für die Zeit, in der du unterwegs bist: Solange ihr Datum im Zeitraum liegt, bekommt sie Tipps sofort, für alle Türchen, die bis dahin offen sind. Jede Aufgabe gilt einmal im ganzen Dezember, danach darf sie sich etwas wünschen."),
     h("div", { class: "row" }, h("div", { style: "flex:1" }, h("label", {}, "Von"), from), h("div", { style: "flex:1" }, h("label", {}, "Bis"), to)),
     h("label", {}, "Aufgabe Stufe 1"), tasks[0], h("label", {}, "Aufgabe Stufe 2"), tasks[1], h("label", {}, "Aufgabe Stufe 3"), tasks[2],
     h("button", { disabled: !S.her || !S.content, onclick: async () => {
@@ -855,11 +855,11 @@ function viewAbsent() {
       const y = Number(from.value.slice(0, 4)), keys = {};
       for (const d of Object.keys(S.content.days)) {
         const ds = localDate(new Date(CONFIG.year, 11, Number(d), 12).getTime());
-        if (ds >= from.value && ds <= to.value) for (const l of [1, 2, 3]) keys[d + "-" + l] = S.ck.tip[d + "-" + l];
+        if (ds <= to.value) for (const l of [1, 2, 3]) keys[d + "-" + l] = S.ck.tip[d + "-" + l]; // alle Türchen, die bis zum Ende offen sein können
       }
       S.absent = { on: true, from: from.value, to: to.value, tasks: tasks.map((t) => t.value.trim()) };
       await queue({ type: "absentOn", from: from.value, to: to.value, tasks: S.absent.tasks, tipKeys: keys, used: S.absentUsed });
-      toast(Object.keys(keys).length ? "Abwesend-Modus aktiv ✨" : "Aktiv, aber im Zeitraum liegen keine Kalendertage.", 4000); render();
+      toast(Object.keys(keys).length ? `Abwesend-Modus aktiv ✨ (gilt bei ihr vom ${from.value} bis ${to.value})` : "Aktiv, aber bis zu diesem Datum gibt es keine Kalendertage.", 5000); render();
     } }, "Aktivieren"));
   return card;
 }
@@ -872,7 +872,7 @@ async function sendSnapshot(silent) {
     const keys = {};
     for (const d of Object.keys(S.content ? S.content.days : {})) {
       const ds = localDate(new Date(CONFIG.year, 11, Number(d), 12).getTime());
-      if (ds >= S.absent.from && ds <= S.absent.to) for (const l of [1, 2, 3]) keys[d + "-" + l] = S.ck.tip[d + "-" + l];
+      if (ds <= S.absent.to) for (const l of [1, 2, 3]) keys[d + "-" + l] = S.ck.tip[d + "-" + l];
     }
     absent = { on: true, from: S.absent.from, to: S.absent.to, tasks: S.absent.tasks, keys };
   }
@@ -948,6 +948,14 @@ function handle(msg) {
       S.vouchers[msg.offerId] = { id: msg.offerId, day: msg.day, level: msg.level, text: msg.text, status: "offen", ts: Date.now() };
       if (msg.kind === "abwesend") S.absentUsed[msg.level] = true;
     }
+    return 1;
+  }
+  if (msg.type === "counterAccepted") {
+    const o = S.offers[msg.offerId];
+    if (!o || o.status !== "counter") return 0;
+    o.status = "accepted"; o.text = o.counterText || msg.text; o.viaCounter = true;
+    S.unlocked[o.day + "-" + o.level] = true;
+    S.vouchers[o.offerId] = { id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() };
     return 1;
   }
   if (msg.type === "voucher") {
