@@ -286,15 +286,46 @@ const isStandalone = () => window.matchMedia("(display-mode: standalone)").match
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 // ===== Ende Kern =====
 
+// ===== Ergänzungen M3 =====
+async function kidOf(rawB64) { return b64u(await sha256(unb64u(rawB64))).slice(0, 12); }
+const localDate = (ts) => new Date(ts).toLocaleDateString("sv-SE"); // JJJJ-MM-TT in Gerätezeit
+function berlinMidnight(y, m, d) { return Date.UTC(y, m, d, 0, 0, 0) - 3600000; } // Winterzeit (MEZ)
+async function pushSupport() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "nein";
+  if (isIOS() && !isStandalone()) return "homescreen";
+  return Notification.permission; // default | granted | denied
+}
+async function enablePush(api) {
+  const k = await api("GET", "/push/key");
+  if (!k.key) throw new Error("Push ist im Worker noch nicht eingerichtet (VAPID fehlt).");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("Benachrichtigungen wurden nicht erlaubt.");
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub) await sub.unsubscribe().catch(() => {});
+  sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(k.key) });
+  await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
+  return true;
+}
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m2-1";
+const APP_VERSION = "m3-1";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
+const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
+  "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
+  "An unserem ersten Abend nach deiner Rückkehr trage ich unter meiner Kleidung nichts.",
+  "Wenn du zurückkommst, darfst du mich an Ort und Stelle nehmen.",
+];
 const NOTES = { // ✎ warme Standardtexte
   accept: ["Angenommen! Ich freue mich schon darauf.", "Abgemacht. Viel Spaß beim Weitersuchen!", "Sehr gern. Der Tipp ist unterwegs."],
   counter: ["Viel zu großzügig für so einen kleinen Tipp. Wie wäre es damit?", "Ich hätte da einen anderen Vorschlag:", "Fast perfekt. Ich hätte nur eine kleine Änderung:"],
   reject: ["Hmm, da geht noch was. Überrasch mich!", "Fast! Magst du noch einmal nachlegen?", "Heute bin ich wählerisch. Probier es gern noch einmal."],
+  waive: ["Der Verehrer ist heute großzügig: Dieser geht aufs Haus. ✨", "Diesen schenke ich dir."],
+  grant: ["Ein kleiner Tipp aufs Haus. ✨", "Einfach so, weil du es bist."],
+  swapOk: ["Gern, so machen wir es.", "Abgemacht ✨"],
+  swapNo: ["Ich hänge sehr an dem ursprünglichen. Magst du ihn behalten?", "Lass uns beim alten bleiben, ja?"],
 };
 
 // ======================= Zustand =======================
@@ -303,6 +334,10 @@ let S = null, K = null, tab = "inbox", hiddenAt = 0, pollTimer = null, pairTimer
 const api = workerApi(CONFIG.worker, () => (S && K ? { id: S.deviceId, sigPriv: K.sigPriv } : null));
 const save = () => V.save(S);
 const appUrl = () => new URL("../", location.href).href;
+function ensureState() {
+  S.vouchers = S.vouchers || {}; S.unlocked = S.unlocked || {}; S.absent = S.absent || null; S.absentUsed = S.absentUsed || {};
+  S.hidden = S.hidden || {}; S.contentImportedAt = S.contentImportedAt || 0; S.contentBuiltAt = S.contentBuiltAt || 0;
+}
 
 function toast(text, ms = 3200) { const t = h("div", { class: "toast", role: "status" }, text); document.body.append(t); setTimeout(() => t.remove(), ms); }
 function show(...nodes) { document.getElementById("app").replaceChildren(...nodes); }
@@ -370,6 +405,7 @@ function askSetupCode(pin) {
       const r = await api("POST", "/setup", { setupCode: inp.value, encPub: keys.encPub, sigPub: keys.sigPub });
       S = { v: 1, env: CONFIG.env, deviceId: r.deviceId, keys, her: null, pairing: null, seq: 0, outbox: [], processed: {},
             content: null, ck: { day: {}, tip: {} }, salts: {}, daykeysFor: null, offers: {}, found: {} };
+      ensureState();
       await V.create(pin, S); K = await importDeviceKeys(keys);
       inp.value = "";
       toast("Eingerichtet ✨"); enterMain("connect");
@@ -393,7 +429,7 @@ function showUnlock() {
   stopPolling();
   pinPad("Werkstatt 2027", "PIN eingeben", async (pin, msg) => {
     msg.textContent = "Einen Moment …";
-    try { S = await V.unlock(pin); K = await importDeviceKeys(S.keys); enterMain(); }
+    try { S = await V.unlock(pin); K = await importDeviceKeys(S.keys); ensureState(); enterMain(); }
     catch { msg.textContent = "PIN falsch."; return true; }
   });
 }
@@ -413,14 +449,15 @@ async function enterMain(startTab) {
   startPolling();
 }
 const openOffers = () => Object.values(S.offers).filter((o) => o.status === "open").sort((a, b) => a.ts - b.ts);
+const swapRequests = () => Object.values(S.vouchers).filter((v) => v.swap && v.status === "offen");
 
 function render() {
   if (!S) return;
   stopPairPoll();
-  const n = openOffers().length;
-  const tabs = [["inbox", "Eingang"], ["days", "Tage"], ["connect", "Verbindung"], ["content", "Inhalte"], ["more", "Mehr"]];
+  const n = openOffers().length + swapRequests().length;
+  const tabs = [["inbox", "Eingang"], ["days", "Tage"], ["vouchers", "Gutscheine"], ["connect", "Verbindung"], ["content", "Inhalte"], ["more", "Mehr"]];
   const bar = h("div", { class: "tabs" }, ...tabs.map(([id, label]) => h("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; render(); } }, label, id === "inbox" && n ? h("span", { class: "badge" }, String(n)) : "")));
-  const body = { inbox: viewInbox, days: viewDays, connect: viewConnect, content: viewContent, more: viewMore }[tab]();
+  const body = { inbox: viewInbox, days: viewDays, vouchers: viewVouchers, connect: viewConnect, content: viewContent, more: viewMore }[tab]();
   show(h("h1", {}, "Werkstatt"), bar, body);
 }
 
@@ -429,10 +466,16 @@ function viewInbox() {
   const list = h("div", { class: "list" });
   const open = openOffers();
   if (!S.her) list.append(h("p", { class: "card muted" }, "Noch keine Verbindung zu ihrer App. Siehe „Verbindung“."));
-  else if (!open.length) list.append(h("p", { class: "card muted" }, "Gerade keine offenen Angebote. ✨"));
+  else if (!open.length && !swapRequests().length) list.append(h("p", { class: "card muted" }, "Gerade keine offenen Angebote. ✨"));
+  for (const v of swapRequests()) {
+    list.append(h("div", { class: "card" },
+      h("div", { class: "row" }, h("span", { class: "pill wait" }, "Tauschwunsch"), h("span", { class: "small muted" }, `Tag ${v.day} · Tipp ${v.level}`)),
+      h("p", { class: "small muted" }, "Bisher: „" + v.text + "“"), h("p", { class: "quote" }, "Neu: „" + v.swap + "“"),
+      h("div", { class: "row" }, h("button", { onclick: () => decideSwap(v, true) }, "Tausch annehmen"), h("button", { class: "quiet", onclick: () => decideSwap(v, false) }, "Ablehnen"))));
+  }
   for (const o of open) {
     list.append(h("div", { class: "card" },
-      h("div", { class: "row" }, h("span", { class: "pill wait" }, `Tag ${o.day} · Tipp ${o.level}`), o.edited ? h("span", { class: "pill" }, "✎ angepasst") : "", h("span", { class: "small muted" }, fmt(o.received || o.ts))),
+      h("div", { class: "row" }, h("span", { class: "pill wait" }, `Tag ${o.day} · Tipp ${o.level}`), o.kind === "freitipp" ? h("span", { class: "pill" }, "Frei-Tipp") : "", o.edited ? h("span", { class: "pill" }, "✎ angepasst") : "", h("span", { class: "small muted" }, fmt(o.received || o.ts))),
       h("p", { class: "quote" }, "„" + o.text + "“"),
       h("div", { class: "row" },
         h("button", { onclick: () => decide(o, "accept") }, "Annehmen"),
@@ -441,9 +484,10 @@ function viewInbox() {
   }
   const past = Object.values(S.offers).filter((o) => o.status !== "open").sort((a, b) => b.ts - a.ts).slice(0, 30);
   const label = { accepted: ["angenommen", "ok"], counter: ["Gegenangebot", "wait"], rejected: ["abgelehnt", ""], withdrawn: ["zurückgezogen", ""] };
+  const kindLabel = (o) => o.auto ? " (abwesend, automatisch)" : o.kind === "freitipp" ? " (Frei-Tipp)" : "";
   return h("div", {}, list,
     past.length ? h("h3", { style: "margin-top:1.6rem" }, "Verlauf") : "",
-    ...past.map((o) => h("p", { class: "small" }, h("span", { class: "pill " + ((label[o.status] || [])[1] || "") }, (label[o.status] || [o.status])[0]), ` Tag ${o.day} · Tipp ${o.level}: „${o.text}“`)),
+    ...past.map((o) => h("p", { class: "small" }, h("span", { class: "pill " + ((label[o.status] || [])[1] || "") }, (label[o.status] || [o.status])[0]), ` Tag ${o.day} · Tipp ${o.level}${kindLabel(o)}: „${o.text}“`)),
     h("p", { class: "small muted", style: "margin-top:1rem" }, h("button", { class: "quiet", onclick: async () => { await sync(); toast("Aktualisiert."); } }, "Jetzt abrufen")));
 }
 
@@ -466,6 +510,7 @@ function decide(o, kind) {
         }
         if (kind === "counter") msg.counterText = counter.value.trim();
         o.status = kind === "accept" ? "accepted" : kind === "counter" ? "counter" : "rejected";
+        if (kind === "accept") { S.unlocked[o.day + "-" + o.level] = true; if (o.kind !== "freitipp") S.vouchers[o.offerId] = { id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() }; }
         o.note = msg.note; if (msg.counterText) o.counterText = msg.counterText; o.decided = Date.now();
         close(); await queue(msg); toast("Gesendet ✨"); render();
       } }, "Senden"),
@@ -473,19 +518,91 @@ function decide(o, kind) {
 }
 
 // ---------- Tage ----------
+function nextToHide() {
+  const now = new Date(); const y = CONFIG.year;
+  let target = 1;
+  if (now.getFullYear() === y && now.getMonth() === 11) target = Math.min(24, now.getDate() + 1);
+  for (let d = target; d <= 24; d++) if (S.content && S.content.days[d] && !S.hidden[d]) return d;
+  return null;
+}
 function viewDays() {
   if (!S.content) return h("p", { class: "card muted" }, "Noch keine Inhalte importiert. Siehe „Inhalte“.");
   const wrap = h("div", { class: "list" });
+  const nd = nextToHide();
+  if (nd) {
+    const c = S.content.days[nd];
+    wrap.append(h("div", { class: "card", style: "border-color:var(--gold)" },
+      h("h3", {}, "Als Nächstes verstecken: Tag " + nd),
+      h("dl", { class: "kv" }, h("dt", {}, "Versteck"), h("dd", {}, c.hiding || "–"), h("dt", {}, "Wort"), h("dd", {}, c.solution)),
+      h("div", { class: "row", style: "margin-top:.6rem" }, h("button", { onclick: async () => { S.hidden[nd] = Date.now(); await save(); render(); } }, "Versteckt ✓"))));
+  }
   for (let d = 1; d <= 24; d++) {
     const c = S.content.days[d];
-    const tips = [1, 2, 3].filter((l) => Object.values(S.offers).some((o) => o.day === d && o.level === l && o.status === "accepted")).length;
+    const tips = [1, 2, 3].filter((l) => S.unlocked[d + "-" + l]).length;
     const open = Object.values(S.offers).some((o) => o.day === d && o.status === "open");
+    const next = [1, 2, 3].find((l) => !S.unlocked[d + "-" + l]);
     wrap.append(h("div", { class: "card" },
       h("div", { class: "row" }, h("strong", { class: "gold" }, String(d)), h("span", {}, c ? c.title : "– kein Inhalt –"),
-        S.found[d] ? h("span", { class: "pill ok" }, "gefunden") : "", tips ? h("span", { class: "pill" }, tips + "/3 Tipps") : "", open ? h("span", { class: "pill wait" }, "Angebot offen") : ""),
-      c ? h("dl", { class: "kv", style: "margin-top:.5rem" }, h("dt", {}, "Versteck"), h("dd", {}, c.hiding || "–"), h("dt", {}, "Wort"), h("dd", {}, c.solution || "–")) : ""));
+        S.found[d] ? h("span", { class: "pill ok" }, "gefunden") : "", tips ? h("span", { class: "pill" }, tips + "/3 Tipps") : "",
+        open ? h("span", { class: "pill wait" }, "Angebot offen") : "", S.hidden[d] ? h("span", { class: "pill" }, "versteckt") : ""),
+      c ? h("dl", { class: "kv", style: "margin-top:.5rem" }, h("dt", {}, "Versteck"), h("dd", {}, c.hiding || "–"), h("dt", {}, "Wort"), h("dd", {}, c.solution || "–")) : "",
+      c ? h("div", { class: "row", style: "margin-top:.5rem" },
+        S.her && next && !S.found[d] ? h("button", { class: "quiet", onclick: () => grantTip(d, next) }, "Frei-Tipp " + next + " gewähren") : "",
+        h("button", { class: "quiet", onclick: async () => { if (S.hidden[d]) delete S.hidden[d]; else S.hidden[d] = Date.now(); await save(); render(); } }, S.hidden[d] ? "Versteckt zurücksetzen" : "Als versteckt markieren")) : ""));
   }
   return wrap;
+}
+
+function grantTip(d, l) {
+  const note = h("textarea", { rows: 2 }); note.value = NOTES.grant[0];
+  const close = sheet(h("h3", {}, `Frei-Tipp ${l} für Tag ${d}`), h("p", { class: "small muted" }, "Sie bekommt den Tipp sofort, ohne Gutschein."),
+    h("div", { class: "chips" }, ...NOTES.grant.map((t) => h("button", { onclick: () => { note.value = t; } }, t))), note,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        close(); S.unlocked[d + "-" + l] = true;
+        await queue({ type: "grant", day: d, level: l, tipKey: S.ck.tip[d + "-" + l], note: note.value.trim() });
+        toast("Frei-Tipp gesendet ✨"); render();
+      } }, "Gewähren"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ---------- Gutscheine ----------
+function viewVouchers() {
+  const list = Object.values(S.vouchers).sort((a, b) => b.ts - a.ts);
+  if (!list.length) return h("p", { class: "card muted" }, "Noch keine Gutscheine.");
+  const closed = Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1);
+  return h("div", { class: "list" },
+    closed ? h("p", { class: "card small" }, "Ab 1. Februar gelten offene Gutscheine als erlassen.") : "",
+    ...list.map((v) => {
+      const st = closed && v.status === "offen" ? "erlassen" : v.status;
+      return h("div", { class: "card" },
+        h("div", { class: "row" }, h("span", { class: "pill " + (st === "offen" ? "wait" : "ok") }, st), h("span", { class: "small muted" }, `Tag ${v.day} · Tipp ${v.level}`)),
+        h("p", { class: "quote" }, "„" + v.text + "“"),
+        v.swap ? h("p", { class: "small" }, h("span", { class: "pill wait" }, "Tauschwunsch"), " „" + v.swap + "“ (siehe Eingang)") : "",
+        st === "offen" ? h("div", { class: "row" },
+          h("button", { class: "ghost", onclick: async () => { v.status = "eingelöst"; await queue({ type: "voucher", id: v.id, action: "redeemed" }); render(); } }, "Eingelöst ✓"),
+          h("button", { class: "quiet", onclick: () => waive(v) }, "Erlassen")) : "");
+    }));
+}
+function waive(v) {
+  const note = h("textarea", { rows: 2 }); note.value = NOTES.waive[0];
+  const close = sheet(h("h3", {}, "Gutschein erlassen"), h("p", { class: "quote" }, "„" + v.text + "“"),
+    h("div", { class: "chips" }, ...NOTES.waive.map((t) => h("button", { onclick: () => { note.value = t; } }, t))), note,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => { close(); v.status = "erlassen"; v.note = note.value.trim(); await queue({ type: "voucher", id: v.id, action: "waived", note: v.note }); toast("Erlassen ✨"); render(); } }, "Erlassen"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+function decideSwap(v, ok) {
+  const pool = ok ? NOTES.swapOk : NOTES.swapNo;
+  const note = h("textarea", { rows: 2 }); note.value = pool[0];
+  const close = sheet(h("h3", {}, ok ? "Tausch annehmen" : "Tausch ablehnen"), h("p", { class: "small muted" }, "„" + v.text + "“ → „" + v.swap + "“"),
+    h("div", { class: "chips" }, ...pool.map((t) => h("button", { onclick: () => { note.value = t; } }, t))), note,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        close();
+        const msg = { type: "voucher", id: v.id, action: ok ? "swap-accept" : "swap-reject", note: note.value.trim() };
+        if (ok) { msg.text = v.swap; v.text = v.swap; }
+        v.swap = null; await queue(msg); toast("Gesendet ✨"); render();
+      } }, "Senden"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
 }
 
 // ---------- Verbindung ----------
@@ -508,7 +625,8 @@ function viewConnect() {
     startPairPoll(status);
   }
   box.append(h("button", { class: S.pairing ? "quiet" : "", onclick: newInvite }, S.pairing ? "Neue Einladung erstellen" : "Einladung erstellen"));
-  if (S.her) box.append(h("p", { class: "small muted" }, "Hinweis: Wenn sie mit einer neuen Einladung beitritt, wird ihr bisheriges Gerät gesperrt."));
+  if (S.her) box.append(h("p", { class: "small muted" }, "Hinweis: Wenn sie mit einer neuen Einladung beitritt, wird ihr bisheriges Gerät gesperrt. Ihr Stand (Tipps, Funde, Gutscheine) wird danach automatisch wiederhergestellt."),
+    h("button", { class: "quiet", onclick: () => sendSnapshot(false) }, "Stand erneut an sie senden"));
   return box;
 }
 
@@ -532,9 +650,11 @@ function startPairPoll(statusEl) {
         const expect = await hmac(S.pairing.token, canonKeys(r.her.encPub, r.her.sigPub));
         if (expect !== r.her.mac) { statusEl.textContent = "⚠️ Die Schlüssel passen nicht zur Einladung. Nicht bestätigt. Bitte neue Einladung erstellen."; return; }
         await api("POST", "/pair/confirm", { herId: r.her.id });
+        const repair = Object.keys(S.unlocked).length || Object.keys(S.found).length || Object.keys(S.vouchers).length;
         S.her = { id: r.her.id, encPub: r.her.encPub, sigPub: r.her.sigPub }; S.pairing = null; S.daykeysFor = null; await save();
         toast("Verbunden ✨");
         if (S.content) await uploadDaykeys(true);
+        if (repair) await sendSnapshot(true);
         return render();
       }
     } catch (e) { /* nächster Versuch */ }
@@ -557,7 +677,8 @@ function viewContent() {
     h("div", { class: "card stack" },
       h("h3", {}, "2 · content.enc erstellen"),
       h("p", { class: "small muted" }, "Verschlüsselte Datei für das Repo (neben index.html). Enthält keine Verstecke und keinen Klartext."),
-      h("button", { disabled: !days, onclick: buildContent }, "content.enc herunterladen")),
+      h("button", { disabled: !days, onclick: buildContent }, "content.enc herunterladen"),
+      S.contentBuiltAt ? h("p", { class: "small" }, S.contentBuiltAt >= S.contentImportedAt ? h("span", { class: "pill ok" }, "aktuell") : h("span", { class: "pill wait" }, "⚠ seit dem letzten Import nicht neu erzeugt"), " zuletzt erzeugt: " + fmt(S.contentBuiltAt)) : ""),
     h("div", { class: "card stack" },
       h("h3", {}, "3 · Tagesschlüssel hochladen"),
       h("p", { class: "small muted" }, "Verschlüsselt an ihr Gerät. Der Worker gibt sie erst am jeweiligen Tag heraus."),
@@ -591,7 +712,7 @@ async function importContent(file) {
       if (!S.salts[d]) S.salts[d] = b64u(rand(16));
       for (const l of [1, 2, 3]) if (!S.ck.tip[d + "-" + l]) S.ck.tip[d + "-" + l] = b64u(rand(32));
     }
-    S.daykeysFor = null; await save();
+    S.daykeysFor = null; S.contentImportedAt = Date.now(); await save();
     toast(Object.keys(days).length + " Tage importiert ✨");
     if (S.her) await uploadDaykeys(true);
     render();
@@ -603,11 +724,13 @@ async function buildContent() {
   for (const [d, c] of Object.entries(S.content.days)) {
     const solution = { salt: S.salts[d], hash: await solutionHash(S.salts[d], c.solution) };
     out.days[d] = {
+      kid: await kidOf(S.ck.day[d]),
       blob: await aesSeal(unb64u(S.ck.day[d]), { day: Number(d), title: c.title, letter: c.letter, solution, offers: c.offers }),
       tips: await Promise.all([1, 2, 3].map((l) => aesSeal(unb64u(S.ck.tip[d + "-" + l]), c.tips[l - 1]))),
     };
   }
   download("content.enc", JSON.stringify(out));
+  S.contentBuiltAt = Date.now(); await save(); render();
   toast("content.enc erstellt. Bitte ins Repo neben index.html legen.", 5000);
 }
 
@@ -625,14 +748,28 @@ async function uploadDaykeys(silent) {
 
 // ---------- Mehr ----------
 function viewMore() {
+  const pushBox = h("div", { class: "card stack" }, h("h3", {}, "Benachrichtigungen"), h("p", { class: "small muted" }, "…"));
+  pushSupport().then((st) => {
+    pushBox.replaceChildren(h("h3", {}, "Benachrichtigungen"));
+    if (st === "nein") pushBox.append(h("p", { class: "small muted" }, "Auf diesem Gerät nicht verfügbar."));
+    else if (st === "homescreen") pushBox.append(h("p", { class: "small muted" }, "Nur, wenn die Werkstatt vom Home-Bildschirm geöffnet ist."));
+    else if (st === "denied") pushBox.append(h("p", { class: "small muted" }, "In den Geräte-Einstellungen ausgeschaltet."));
+    else pushBox.append(h("p", { class: "small muted" }, st === "granted" ? "Erlaubt." : "Bei neuen Angeboten kurz Bescheid bekommen."),
+      h("button", { class: "ghost", onclick: async (e) => { e.target.disabled = true; try { await enablePush(api); toast("Benachrichtigungen an ✨"); } catch (x) { toast(x.message, 5000); } e.target.disabled = false; } }, st === "granted" ? "Neu verbinden" : "Erlauben"));
+  });
   return h("div", { class: "stack" },
+    viewAbsent(),
+    pushBox,
     h("div", { class: "card stack" },
       h("h3", {}, "Ihre App"), h("p", { class: "small muted" }, "Adresse ihres Kalenders:"), h("div", { class: "code" }, appUrl())),
     h("div", { class: "card stack" },
       h("h3", {}, "Backup"),
       h("p", { class: "small muted" }, "Enthält alle Schlüssel und Inhalte, verschlüsselt mit einem Passwort deiner Wahl. Ohne Backup sind die Schlüssel bei Verlust dieses Geräts weg."),
       h("button", { class: "ghost", onclick: exportBackup }, "Backup herunterladen")),
-    h("div", { class: "row" }, h("button", { class: "quiet", onclick: () => { V.lock(); S = null; K = null; showUnlock(); } }, "Sperren")),
+    h("div", { class: "card stack" }, h("h3", {}, "Push einrichten (einmalig)"),
+      h("p", { class: "small muted" }, "Erzeugt das Schlüsselpaar für Benachrichtigungen. Den öffentlichen Teil trägst du im Worker als Variable VAPID_PUBLIC ein, den privaten als Secret VAPID_PRIVATE. Nichts davon wird hier gespeichert."),
+      h("button", { class: "quiet", onclick: makeVapid }, "VAPID-Schlüssel erzeugen")),
+    h("div", { class: "row" }, h("button", { class: "quiet", onclick: changePin }, "PIN ändern"), h("button", { class: "quiet", onclick: () => { V.lock(); S = null; K = null; showUnlock(); } }, "Sperren")),
     h("p", { class: "small muted" }, "Version " + APP_VERSION + " · " + CONFIG.env.toUpperCase()));
 }
 
@@ -664,9 +801,76 @@ function restoreBackup() {
           const key = await deriveKey(pw.value, unb64u(j.salt), 600000);
           const state = await aesOpen(key, j.box).catch(() => { throw new Error("Passwort falsch"); });
           close();
-          choosePin(async (pin) => { S = state; await V.create(pin, S); K = await importDeviceKeys(S.keys); toast("Wiederhergestellt ✨"); enterMain("inbox"); });
+          choosePin(async (pin) => { S = state; ensureState(); await V.create(pin, S); K = await importDeviceKeys(S.keys); toast("Wiederhergestellt ✨"); enterMain("inbox"); });
         } catch (e) { toast("Laden fehlgeschlagen: " + e.message, 5000); }
       } }, "Laden"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ---------- Abwesend ----------
+function viewAbsent() {
+  const a = S.absent;
+  const card = h("div", { class: "card stack" }, h("h3", {}, "Abwesend-Modus"));
+  if (a && a.on) {
+    card.append(h("p", {}, h("span", { class: "pill wait" }, "aktiv"), ` ${a.from} bis ${a.to}`),
+      h("p", { class: "small muted" }, "Sie bekommt Tipps für diese Tage sofort. Verbrauchte Aufgaben: " + ([1, 2, 3].filter((x) => S.absentUsed[x]).map((x) => "Stufe " + x).join(", ") || "keine")),
+      h("button", { class: "ghost", onclick: async () => { S.absent.on = false; await queue({ type: "absentOff" }); toast("Abwesend-Modus beendet."); render(); } }, "Beenden"));
+    return card;
+  }
+  const today = localDate(Date.now());
+  const from = h("input", { type: "date", value: (a && a.from) || today });
+  const to = h("input", { type: "date", value: (a && a.to) || today });
+  const tasks = [0, 1, 2].map((i) => { const t = h("textarea", { rows: 2 }); t.value = (a && a.tasks && a.tasks[i]) || ABSENT_TASKS[i]; return t; });
+  card.append(h("p", { class: "small muted" }, "Für die gewählten Tage schicke ich ihr die Tipp-Schlüssel vorab. Jede Aufgabe gilt einmal im ganzen Dezember, danach darf sie sich etwas wünschen."),
+    h("div", { class: "row" }, h("div", { style: "flex:1" }, h("label", {}, "Von"), from), h("div", { style: "flex:1" }, h("label", {}, "Bis"), to)),
+    h("label", {}, "Aufgabe Stufe 1"), tasks[0], h("label", {}, "Aufgabe Stufe 2"), tasks[1], h("label", {}, "Aufgabe Stufe 3"), tasks[2],
+    h("button", { disabled: !S.her || !S.content, onclick: async () => {
+      if (!from.value || !to.value || to.value < from.value) return toast("Bitte einen gültigen Zeitraum wählen.");
+      const y = Number(from.value.slice(0, 4)), keys = {};
+      for (const d of Object.keys(S.content.days)) {
+        const ds = localDate(new Date(CONFIG.year, 11, Number(d), 12).getTime());
+        if (ds >= from.value && ds <= to.value) for (const l of [1, 2, 3]) keys[d + "-" + l] = S.ck.tip[d + "-" + l];
+      }
+      S.absent = { on: true, from: from.value, to: to.value, tasks: tasks.map((t) => t.value.trim()) };
+      await queue({ type: "absentOn", from: from.value, to: to.value, tasks: S.absent.tasks, tipKeys: keys, used: S.absentUsed });
+      toast(Object.keys(keys).length ? "Abwesend-Modus aktiv ✨" : "Aktiv, aber im Zeitraum liegen keine Kalendertage.", 4000); render();
+    } }, "Aktivieren"));
+  return card;
+}
+
+async function sendSnapshot(silent) {
+  if (!S.her) return;
+  const tipKeys = {}; for (const k of Object.keys(S.unlocked)) tipKeys[k] = S.ck.tip[k];
+  let absent = null;
+  if (S.absent && S.absent.on) {
+    const keys = {};
+    for (const d of Object.keys(S.content ? S.content.days : {})) {
+      const ds = localDate(new Date(CONFIG.year, 11, Number(d), 12).getTime());
+      if (ds >= S.absent.from && ds <= S.absent.to) for (const l of [1, 2, 3]) keys[d + "-" + l] = S.ck.tip[d + "-" + l];
+    }
+    absent = { on: true, from: S.absent.from, to: S.absent.to, tasks: S.absent.tasks, keys };
+  }
+  const vouchers = Object.values(S.vouchers).map((v) => ({ id: v.id, day: v.day, level: v.level, text: v.text, status: v.status, note: v.note || "", ts: v.ts }));
+  await queue({ type: "snapshot", tipKeys, found: S.found, vouchers, absent, absentUsed: S.absentUsed });
+  if (!silent) toast("Stand gesendet ✨");
+}
+
+async function makeVapid() {
+  const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pub = b64u(await crypto.subtle.exportKey("raw", k.publicKey));
+  const j = await crypto.subtle.exportKey("jwk", k.privateKey);
+  const priv = JSON.stringify({ kty: "EC", crv: "P-256", x: j.x, y: j.y, d: j.d });
+  sheet(h("h3", {}, "VAPID-Schlüssel"),
+    h("p", { class: "small muted" }, "Im Worker unter „Variables and Secrets“ eintragen und danach neu bereitstellen. Diese Anzeige wird nicht gespeichert."),
+    h("label", {}, "VAPID_PUBLIC (Typ: Text)"), h("div", { class: "code" }, pub), h("button", { class: "quiet", onclick: async () => toast((await copyText(pub)) ? "Kopiert." : "Bitte manuell kopieren.") }, "Kopieren"),
+    h("label", {}, "VAPID_PRIVATE (Typ: Secret)"), h("div", { class: "code" }, priv), h("button", { class: "quiet", onclick: async () => toast((await copyText(priv)) ? "Kopiert." : "Bitte manuell kopieren.") }, "Kopieren"),
+    h("label", {}, "VAPID_SUBJECT (Typ: Text)"), h("div", { class: "code" }, new URL(location.href).origin));
+}
+
+function changePin() {
+  pinPad("Aktuelle PIN", "", async (old, msg) => {
+    try { await V.unlock(old); } catch { msg.textContent = "PIN falsch."; return true; }
+    choosePin(async (p) => { await V.create(p, S); toast("PIN geändert ✨"); render(); });
+  });
 }
 
 // ======================= Nachrichten =======================
@@ -703,15 +907,27 @@ async function sync(silent) {
     if (ids.length) { await save(); await api("POST", "/ack", { ids }); }
   } catch (e) { if (!silent) toast(e.offline ? "Keine Verbindung zum Worker." : "Fehler: " + e.message); }
   finally { syncing = false; }
-  if (fresh) toast(fresh === 1 ? "Ein neues Angebot ✨" : fresh + " neue Angebote ✨");
+  if (fresh) toast(fresh === 1 ? "Etwas Neues im Eingang ✨" : fresh + " Neuigkeiten im Eingang ✨");
   if (fresh || !silent) render();
 }
 
 function handle(msg) {
   if (msg.type === "offer") {
     if (S.offers[msg.offerId]) return 0;
-    S.offers[msg.offerId] = { offerId: msg.offerId, day: msg.day, level: msg.level, kind: msg.kind, text: msg.text, edited: !!msg.edited, ts: msg.ts, received: Date.now(), status: "open" };
+    const auto = !!msg.autoAccepted && S.absent && (msg.kind === "abwesend" || msg.kind === "freiwunsch");
+    S.offers[msg.offerId] = { offerId: msg.offerId, day: msg.day, level: msg.level, kind: msg.kind, text: msg.text, edited: !!msg.edited, ts: msg.ts, received: Date.now(), status: auto ? "accepted" : "open", auto };
+    if (auto) {
+      S.unlocked[msg.day + "-" + msg.level] = true;
+      S.vouchers[msg.offerId] = { id: msg.offerId, day: msg.day, level: msg.level, text: msg.text, status: "offen", ts: Date.now() };
+      if (msg.kind === "abwesend") S.absentUsed[msg.level] = true;
+    }
     return 1;
+  }
+  if (msg.type === "voucher") {
+    const v = S.vouchers[msg.id]; if (!v) return 0;
+    if (msg.action === "redeemed") v.status = "eingelöst";
+    if (msg.action === "swap-request" && v.status === "offen") { v.swap = msg.text; return 1; }
+    return 0;
   }
   if (msg.type === "withdraw") { const o = S.offers[msg.offerId]; if (o && (o.status === "open" || o.status === "counter")) o.status = "withdrawn"; return 0; }
   if (msg.type === "found") { S.found[msg.day] = { via: msg.via, ts: Date.now() }; return 0; }

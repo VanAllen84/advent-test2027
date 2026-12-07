@@ -107,6 +107,13 @@ label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
 .opt.sel { border-color: var(--gold); background: #c9a45c14; }
 .code { font-family: ui-monospace, monospace; font-size: .8rem; word-break: break-all; background: var(--surface2); padding: .6rem; border-radius: 8px; }
 .steps { padding-left: 1.2rem; } .steps li { margin: .4rem 0; }
+.topbtns { display: flex; gap: .5rem; }
+.voucher { border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; background: linear-gradient(135deg, #1d2846, #18213a); }
+.voucher + .voucher { margin-top: .8rem; }
+.voucher .quote { font-family: var(--serif); font-size: 1.1rem; margin: .4rem 0 .6rem; }
+.voucher.done { opacity: .6; }
+.linkbtn { background: none; border: 0; color: var(--muted); text-decoration: underline; padding: .3rem 0; min-height: 0; font-weight: 500; font-size: .88rem; }
+.note { border-left: 2px solid var(--gold); padding-left: .7rem; color: #d9d2c4; font-style: italic; }
 </style>
 </head>
 <body>
@@ -306,10 +313,32 @@ const isStandalone = () => window.matchMedia("(display-mode: standalone)").match
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 // ===== Ende Kern =====
 
+// ===== Ergänzungen M3 =====
+async function kidOf(rawB64) { return b64u(await sha256(unb64u(rawB64))).slice(0, 12); }
+const localDate = (ts) => new Date(ts).toLocaleDateString("sv-SE"); // JJJJ-MM-TT in Gerätezeit
+function berlinMidnight(y, m, d) { return Date.UTC(y, m, d, 0, 0, 0) - 3600000; } // Winterzeit (MEZ)
+async function pushSupport() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "nein";
+  if (isIOS() && !isStandalone()) return "homescreen";
+  return Notification.permission; // default | granted | denied
+}
+async function enablePush(api) {
+  const k = await api("GET", "/push/key");
+  if (!k.key) throw new Error("Push ist im Worker noch nicht eingerichtet (VAPID fehlt).");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("Benachrichtigungen wurden nicht erlaubt.");
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub) await sub.unsubscribe().catch(() => {});
+  sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(k.key) });
+  await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
+  return true;
+}
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m2-1";
+const APP_VERSION = "m3-1";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
   "z. B. ein Kuss, ein Kompliment, ein Lächeln …",
@@ -330,6 +359,16 @@ const simNow = () => {
   const t = new Date(v).getTime(); return isNaN(t) ? 0 : t;
 };
 const api = workerApi(CONFIG.worker, () => (S && K ? { id: S.deviceId, sigPriv: K.sigPriv } : null), simNow);
+const nowEff = () => simNow() || Date.now();
+const readOnly = () => nowEff() >= berlinMidnight(CONFIG.year + 1, 0, 6);      // ab 6. Januar: Lesemodus
+const vouchersClosed = () => nowEff() >= berlinMidnight(CONFIG.year + 1, 1, 1); // ab 1. Februar: Rest erlassen
+function absentActive() {
+  if (!S || !S.absent || !S.absent.on) return false;
+  const d = localDate(nowEff()); return d >= S.absent.from && d <= S.absent.to;
+}
+function ensureState() {
+  S.absentUsed = S.absentUsed || {}; S.grantNotes = S.grantNotes || {}; S.vouchers = S.vouchers || []; S.absent = S.absent || null;
+}
 const root = () => document.getElementById("app");
 const save = () => V.save(S);
 
@@ -424,7 +463,7 @@ async function doPair(code, pin) {
     const r = await api("POST", "/pair/join", { tokenHash, encPub: keys.encPub, sigPub: keys.sigPub, mac });
     if ((await fingerprint(r.editor.encPub, r.editor.sigPub)) !== fp) throw new Error("Fingerabdruck passt nicht");
     S = { v: 1, env: CONFIG.env, deviceId: r.deviceId, keys, editor: r.editor, status: "pending", seq: 0, outbox: [], processed: {},
-          dayKeys: {}, tipKeys: {}, found: {}, offers: {}, vouchers: [] };
+          dayKeys: {}, tipKeys: {}, found: {}, offers: {}, vouchers: [], absent: null, absentUsed: {}, grantNotes: {} };
     await V.create(pin, S);
     K = await importDeviceKeys(keys);
     history.replaceState(null, "", location.pathname);
@@ -462,7 +501,7 @@ function showUnlock() {
     msg.textContent = "Einen Moment …";
     try {
       S = await V.unlock(pin);
-      K = await importDeviceKeys(S.keys);
+      K = await importDeviceKeys(S.keys); ensureState();
       if (S.status !== "active") return showWaiting();
       await enterMain();
     } catch { msg.textContent = "Das war nicht ganz richtig. Versuch es gern noch einmal."; return true; }
@@ -479,6 +518,7 @@ function forgotPin() {
 }
 
 function showRevoked() {
+  current = { view: "revoked" }; stopPolling();
   show(h("h2", {}, "Neu verbinden"),
     h("p", {}, "Dieses Gerät ist nicht mehr verbunden. Lass dir einfach einen neuen Einladungslink schicken."),
     h("button", { onclick: async () => { await V.wipe(); location.replace(location.pathname); } }, "Neu einrichten"));
@@ -493,7 +533,7 @@ document.addEventListener("visibilitychange", async () => {
 // ======================= Hauptbereich =======================
 async function enterMain() {
   await loadContent();
-  await sync(true);
+  if ((await sync(true)) === "revoked") return;
   showCalendar();
   startSnow();
 }
@@ -501,7 +541,7 @@ async function enterMain() {
 async function loadContent() {
   try {
     const r = await fetch("content.enc", { cache: "no-cache" });
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) throw new Error(r.status === 404 ? "content.enc nicht gefunden (liegt sie neben index.html?)" : "content.enc: HTTP " + r.status);
     CONTENT = await r.json();
     if (CONTENT.env && CONTENT.env !== CONFIG.env) throw new Error("falsche Umgebung");
     contentError = null;
@@ -528,8 +568,12 @@ function showCalendar() {
       : showDay(d) }, String(d)));
   }
   show(
-    h("div", { class: "top" }, h("h1", {}, "Advent 2027"), h("button", { class: "iconbtn", "aria-label": "Einstellungen", onclick: showSettings }, "⚙")),
-    contentError ? h("p", { class: "card small muted" }, "Die Briefe sind gerade noch unterwegs. Schau gleich noch einmal vorbei.") : "",
+    h("div", { class: "top" }, h("h1", {}, "Advent 2027"), h("div", { class: "topbtns" },
+      h("button", { class: "iconbtn", "aria-label": "Gutscheine", onclick: showVouchers }, "✦"),
+      h("button", { class: "iconbtn", "aria-label": "Einstellungen", onclick: showSettings }, "⚙"))),
+    contentError ? h("p", { class: "card small muted" }, CONFIG.env === "test" ? "TEST: " + contentError : "Die Briefe sind gerade noch unterwegs. Schau gleich noch einmal vorbei.") : "",
+    readOnly() ? h("p", { class: "card small" }, "Der Kalender ist jetzt im Lesemodus. Alle Briefe kannst du weiterhin lesen. ✨") : "",
+    absentActive() && !readOnly() ? h("p", { class: "card small" }, "Dein Verehrer ist gerade unterwegs. Tipps gibt es in dieser Zeit sofort. ✨") : "",
     h("div", { class: "grid" }, ...doors),
   );
 }
@@ -550,9 +594,18 @@ async function tipText(d, l) {
 
 async function showDay(d) {
   current = { view: "day", day: d };
-  let c = null;
+  let c = null, why = "";
   try { c = await dayContent(d); } catch { c = null; }
-  if (!c) { toast("Dieser Brief ist gerade noch unterwegs."); return showCalendar(); }
+  if (!c) {
+    if (CONFIG.env === "test") {
+      if (contentError) why = contentError;
+      else if (!CONTENT.days || !CONTENT.days[d]) why = "Tag " + d + " fehlt in content.enc";
+      else if (CONTENT.days[d].kid && CONTENT.days[d].kid !== await kidOf(S.dayKeys[d])) why = "content.enc passt nicht zu den Schlüsseln. Bitte in der Werkstatt neu erzeugen und hochladen.";
+      else why = "Entschlüsselung fehlgeschlagen";
+      toast("TEST: " + why, 7000);
+    } else toast("Dieser Brief ist gerade noch unterwegs.");
+    return showCalendar();
+  }
 
   const letter = h("article", { class: "letter" }, ...renderLetter(c.letter));
   const foundBox = h("div", { class: "card stack" });
@@ -589,10 +642,11 @@ async function tipRow(d, l, c) {
   const row = h("div", { class: "tip" + (text ? " done" : "") }, h("div", { class: "n" }, String(l)));
   const body = h("div", { class: "body" });
   row.append(body);
-  if (text) { body.append(h("p", {}, text)); return row; }
+  if (text) { body.append(h("p", {}, text)); if (S.grantNotes[k]) body.append(h("p", { class: "small note" }, S.grantNotes[k])); return row; }
   const prevOk = l === 1 || S.tipKeys[d + "-" + (l - 1)];
   if (S.found[d]) { body.append(h("p", { class: "muted small" }, "Nicht mehr nötig. Du warst schneller ✨")); return row; }
   if (!prevOk) { body.append(h("p", { class: "muted small" }, "Tipp " + l)); return row; }
+  if (readOnly()) { body.append(h("p", { class: "muted small" }, "Tipp " + l + " · im Lesemodus nicht mehr verfügbar")); return row; }
   const offers = Object.values(S.offers).filter((o) => o.day === d && o.level === l).sort((a, b) => b.ts - a.ts);
   const last = offers[0];
   const other = openOffer(d);
@@ -611,7 +665,12 @@ async function tipRow(d, l, c) {
   }
   if (last && last.status === "rejected" && last.note) body.append(h("p", { class: "small" }, "„" + last.note + "“"));
   if (other) { body.append(h("p", { class: "muted small" }, "Tipp " + l + " · erst wenn dein anderes Angebot beantwortet ist")); return row; }
-  body.append(h("button", { class: "ghost", onclick: () => compose(d, l, c) }, "Tipp " + l + " holen"));
+  if (absentActive() && S.absent.keys && S.absent.keys[k]) {
+    body.append(h("button", { class: "ghost", onclick: () => composeAbsent(d, l) }, "Tipp " + l + " holen"));
+    return row;
+  }
+  body.append(h("button", { class: "ghost", onclick: () => compose(d, l, c) }, "Tipp " + l + " holen"),
+    h("div", {}, h("button", { class: "linkbtn", onclick: () => askFreeTip(d, l) }, "Um einen Frei-Tipp bitten")));
   return row;
 }
 
@@ -716,18 +775,44 @@ async function sync(silent) {
     if (done.length) await api("POST", "/ack", { ids: done });
     if (changed) rerender();
   } catch (e) {
-    if (e.status === 401) return showRevoked();
+    if (e.status === 401) { syncing = false; showRevoked(); return "revoked"; }
     if (!silent && e.offline) toast("Gerade keine Verbindung. Ich versuche es gleich noch einmal.");
   } finally { syncing = false; }
-  Object.values(S ? S.offers : {}).some((o) => o.status === "open") ? startPolling() : stopPolling();
+  if (!S) return;
+  (Object.values(S.offers).some((o) => o.status === "open") || S.vouchers.some((v) => v.swapPending)) ? startPolling() : stopPolling();
 }
 
 function handle(msg) {
+  if (msg.type === "grant") {
+    const k = msg.day + "-" + msg.level; S.tipKeys[k] = msg.tipKey; if (msg.note) S.grantNotes[k] = msg.note;
+    toast(`Ein Frei-Tipp für Tag ${msg.day} ✨`); return;
+  }
+  if (msg.type === "absentOn") {
+    S.absent = { on: true, from: msg.from, to: msg.to, tasks: msg.tasks, keys: msg.tipKeys || {} };
+    for (const st of [1, 2, 3]) if (msg.used && msg.used[st]) S.absentUsed[st] = true;
+    return;
+  }
+  if (msg.type === "absentOff") { if (S.absent) S.absent.on = false; return; }
+  if (msg.type === "voucher") {
+    const v = S.vouchers.find((x) => x.id === msg.id); if (!v) return;
+    if (msg.action === "waived") { v.status = "erlassen"; v.note = msg.note || ""; toast("Ein Gutschein geht aufs Haus ✨"); }
+    if (msg.action === "redeemed") v.status = "eingelöst";
+    if (msg.action === "swap-accept") { v.text = msg.text || v.text; v.swapPending = null; v.note = msg.note || ""; toast("Dein Tausch ist angenommen ✨"); }
+    if (msg.action === "swap-reject") { v.swapPending = null; v.note = msg.note || ""; toast("Du hast eine Antwort zu deinem Tauschwunsch."); }
+    return;
+  }
+  if (msg.type === "snapshot") {
+    Object.assign(S.tipKeys, msg.tipKeys || {}); Object.assign(S.found, msg.found || {});
+    for (const v of msg.vouchers || []) if (!S.vouchers.some((x) => x.id === v.id)) S.vouchers.push(v);
+    if (msg.absent) S.absent = msg.absent;
+    for (const st of [1, 2, 3]) if (msg.absentUsed && msg.absentUsed[st]) S.absentUsed[st] = true;
+    toast("Dein Stand ist wiederhergestellt ✨"); return;
+  }
   if (msg.type !== "decision") return;
   const o = S.offers[msg.offerId];
   if (msg.result === "accept" && msg.tipKey) {
     S.tipKeys[msg.day + "-" + msg.level] = msg.tipKey;
-    if (o) { o.status = "accepted"; o.note = msg.note || ""; S.vouchers.push({ id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() }); }
+    if (o) { o.status = "accepted"; o.note = msg.note || ""; if (o.kind !== "freitipp") S.vouchers.push({ id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() }); }
     toast(`Tipp ${msg.level} für Tag ${msg.day} ist freigeschaltet ✨`);
   } else if (o && o.status === "open") {
     if (msg.result === "counter") { o.status = "counter"; o.note = msg.note || ""; o.counterText = msg.counterText || ""; toast("Du hast eine Antwort auf dein Angebot."); }
@@ -740,6 +825,7 @@ function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = 
 function rerender() {
   if (current.view === "calendar") showCalendar();
   else if (current.view === "day") showDay(current.day);
+  else if (current.view === "vouchers") showVouchers();
 }
 
 // ======================= Einstellungen =======================
@@ -747,9 +833,19 @@ function showSettings() {
   const items = [
     h("h3", {}, "Einstellungen"),
     h("div", { class: "row" },
-      h("button", { class: "ghost", onclick: async () => { close(); await sync(); toast("Alles auf dem neuesten Stand."); } }, "Aktualisieren"),
+      h("button", { class: "ghost", onclick: async () => { close(); if ((await sync()) !== "revoked") { rerender(); toast("Alles auf dem neuesten Stand."); } } }, "Aktualisieren"),
       h("button", { class: "quiet", onclick: () => { close(); V.lock(); S = null; K = null; dec.days = {}; dec.tips = {}; showUnlock(); } }, "Sperren")),
   ];
+  const pushBox = h("div", { class: "card stack", style: "margin-top:1rem" }, h("p", { class: "small muted" }, "Benachrichtigungen …"));
+  items.push(pushBox, h("div", { class: "row", style: "margin-top:1rem" }, h("button", { class: "quiet", onclick: () => { close(); changePin(); } }, "PIN ändern")));
+  pushSupport().then((st) => {
+    pushBox.replaceChildren(h("strong", {}, "Benachrichtigungen"));
+    if (st === "nein") pushBox.append(h("p", { class: "small muted" }, "Dieses Gerät unterstützt leider keine Benachrichtigungen."));
+    else if (st === "homescreen") pushBox.append(h("p", { class: "small muted" }, "Benachrichtigungen gibt es, wenn du den Kalender vom Home-Bildschirm aus öffnest."));
+    else if (st === "denied") pushBox.append(h("p", { class: "small muted" }, "Benachrichtigungen sind in den Einstellungen des Geräts ausgeschaltet."));
+    else pushBox.append(h("p", { class: "small muted" }, st === "granted" ? "Sind erlaubt. Du kannst sie hier neu verbinden." : "Ich sage dir kurz Bescheid, wenn es Neuigkeiten gibt. Ganz neutral, ohne Inhalt."),
+      h("button", { class: "ghost", onclick: async (e) => { e.target.disabled = true; try { await enablePush(api); toast("Benachrichtigungen sind an ✨"); } catch (x) { toast(x.message, 5000); } e.target.disabled = false; } }, st === "granted" ? "Neu verbinden" : "Erlauben"));
+  });
   if (CONFIG.env === "test") {
     const inp = h("input", { type: "datetime-local", value: localStorage.getItem("advent27-sim") || "" });
     items.push(h("label", {}, "Testdatum (nur TEST)"), inp,
@@ -768,6 +864,105 @@ function startSnow() {
     f.style.animationDelay = -Math.random() * 30 + "s"; const sz = 2 + Math.random() * 2; f.style.width = f.style.height = sz + "px"; s.append(f);
   }
   s.hidden = false;
+}
+
+// ======================= Abwesend-Modus =======================
+function composeAbsent(d, l) {
+  const k = d + "-" + l;
+  const task = S.absent.tasks && S.absent.tasks[l - 1];
+  const useTask = task && !S.absentUsed[l];
+  const field = useTask ? h("p", { class: "quote note" }, task) : h("textarea", { maxlength: 400, placeholder: "Was wünschst du dir?" });
+  const close = sheet(
+    h("h3", {}, "Tipp " + l + " · dein Verehrer ist unterwegs"),
+    h("p", { class: "small muted" }, useTask ? "In dieser Zeit gilt diese Aufgabe, und der Tipp kommt sofort." : "Diese Aufgabe hattest du schon. Diesmal darfst du dir etwas wünschen, es gilt sofort als angenommen."),
+    field,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        const text = useTask ? task : field.value.trim();
+        if (!text) return toast("Schreib mir ruhig ein paar Worte.");
+        close();
+        const offerId = randId(), kind = useTask ? "abwesend" : "freiwunsch";
+        S.tipKeys[k] = S.absent.keys[k];
+        if (useTask) S.absentUsed[l] = true;
+        S.offers[offerId] = { offerId, day: d, level: l, kind, text, edited: false, status: "accepted", ts: Date.now() };
+        S.vouchers.push({ id: offerId, day: d, level: l, text, status: "offen", ts: Date.now() });
+        await queue({ type: "offer", offerId, day: d, level: l, kind, text, edited: false, autoAccepted: true, ts: Date.now() });
+        toast(`Tipp ${l} ist freigeschaltet ✨`); rerender();
+      } }, useTask ? "Einverstanden" : "Wunsch senden"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ======================= Frei-Tipp =======================
+function askFreeTip(d, l) {
+  const t = h("textarea", { maxlength: 300, placeholder: "Magst du noch etwas dazuschreiben? (freiwillig)" });
+  const close = sheet(h("h3", {}, "Frei-Tipp erbitten"),
+    h("p", { class: "small muted" }, "Du bittest um Tipp " + l + " ohne Angebot. Ganz ohne Gegenleistung, ganz ohne Druck."), t,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        close();
+        const offerId = randId(), text = t.value.trim() || "Darf ich um einen Frei-Tipp bitten?";
+        S.offers[offerId] = { offerId, day: d, level: l, kind: "freitipp", text, edited: false, status: "open", ts: Date.now() };
+        await queue({ type: "offer", offerId, day: d, level: l, kind: "freitipp", text, edited: false, ts: Date.now() });
+        toast("Deine Bitte ist unterwegs ✨"); startPolling(); rerender();
+      } }, "Bitten"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ======================= Gutscheine (Schatzkiste) =======================
+function showVouchers() {
+  current = { view: "vouchers" };
+  const closed = vouchersClosed();
+  const list = [...S.vouchers].sort((a, b) => b.ts - a.ts);
+  const label = (v) => closed && v.status === "offen" ? "erlassen" : v.status;
+  const cards = list.map((v) => {
+    const st = label(v);
+    const card = h("div", { class: "voucher" + (st !== "offen" ? " done" : "") },
+      h("div", { class: "row" }, h("span", { class: "pill " + (st === "offen" ? "wait" : "ok") }, st), h("span", { class: "small muted" }, `Tag ${v.day} · Tipp ${v.level}`)),
+      h("p", { class: "quote" }, "„" + v.text + "“"),
+      v.note ? h("p", { class: "small note" }, v.note) : "");
+    if (st === "offen") {
+      if (v.swapPending) card.append(h("p", { class: "small" }, h("span", { class: "pill wait" }, "Tauschwunsch unterwegs"), " „" + v.swapPending + "“"));
+      card.append(h("div", { class: "row" },
+        h("button", { class: "ghost", onclick: () => redeem(v) }, "Eingelöst ✓"),
+        v.swapPending ? "" : h("button", { class: "quiet", onclick: () => proposeSwap(v) }, "Tausch vorschlagen")));
+    }
+    return card;
+  });
+  show(
+    h("button", { class: "back", onclick: showCalendar }, "‹ Kalender"),
+    h("h2", {}, "Deine Schatzkiste"),
+    h("p", { class: "small muted" }, closed ? "Alles, was noch übrig ist, schenkt dir der Verehrer. ✨" : "Hier sammeln sich deine Gutscheine. Einlösen, wann immer es sich richtig anfühlt. Bis Ende Januar, ganz ohne Eile."),
+    ...(cards.length ? cards : [h("p", { class: "card muted" }, "Noch leer. Hier sammeln sich die Gutscheine aus deinen Angeboten.")]),
+  );
+}
+function redeem(v) {
+  const close = sheet(h("h3", {}, "Eingelöst?"), h("p", { class: "quote" }, "„" + v.text + "“"),
+    h("div", { class: "row" },
+      h("button", { onclick: async () => { close(); v.status = "eingelöst"; await queue({ type: "voucher", id: v.id, action: "redeemed" }); toast("Wie schön ✨"); showVouchers(); } }, "Ja, eingelöst"),
+      h("button", { class: "quiet", onclick: () => close() }, "Noch nicht")));
+}
+function proposeSwap(v) {
+  const t = h("textarea", { maxlength: 400, placeholder: "Was möchtest du stattdessen geben?" });
+  const close = sheet(h("h3", {}, "Tausch vorschlagen"), h("p", { class: "small muted" }, "Statt „" + v.text + "“ …"), t,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        const p = t.value.trim(); if (!p) return toast("Schreib mir kurz, was du vorschlägst.");
+        close(); v.swapPending = p; await queue({ type: "voucher", id: v.id, action: "swap-request", text: p }); toast("Dein Tauschwunsch ist unterwegs ✨"); showVouchers();
+      } }, "Vorschlagen"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ======================= PIN ändern =======================
+function changePin() {
+  pinPad("Aktuelle PIN", "Zur Sicherheit zuerst die bisherige PIN.", async (old, msg) => {
+    try { await V.unlock(old); } catch { msg.textContent = "Das war nicht ganz richtig."; return true; }
+    pinPad("Neue PIN", "4 Ziffern.", (p1) => {
+      pinPad("Neue PIN wiederholen", "", async (p2, m2) => {
+        if (p1 !== p2) { m2.textContent = "Die beiden PINs waren unterschiedlich."; setTimeout(changePin, 1200); return false; }
+        await V.create(p1, S); toast("Deine PIN ist geändert ✨"); showCalendar();
+      });
+    });
+  });
 }
 
 // ======================= Service Worker & Update =======================
