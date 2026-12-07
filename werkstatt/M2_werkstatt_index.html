@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0E1424">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Werkstatt">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://kalender27-worker-test.solitary-bird-2ffc.workers.dev; manifest-src 'self'; worker-src 'self'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<title>Werkstatt 2027</title>
+<style>
+:root {
+  --bg: #0E1424; --surface: #18213A; --surface2: #202B48; --line: #2B3756;
+  --text: #F3EDE2; --muted: #9AA3B5; --gold: #C9A45C; --glow: #E8C98A; --green: #5E8C7A;
+  --serif: "New York", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --radius: 14px; --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 var(--sans); min-height: 100%; }
+body { padding: calc(var(--safe-t) + 8px) 0 calc(var(--safe-b) + 16px); }
+main { max-width: 640px; margin: 0 auto; padding: 0 18px; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 500; letter-spacing: .01em; margin: .6em 0 .4em; }
+h1 { font-size: 1.7rem; color: var(--glow); }
+h2 { font-size: 1.35rem; }
+h3 { font-size: 1.1rem; color: var(--glow); }
+p { margin: .5em 0; }
+.muted { color: var(--muted); }
+.small { font-size: .88rem; }
+.center { text-align: center; }
+.gold { color: var(--gold); }
+a { color: var(--glow); }
+button, .btn {
+  font: 600 1rem/1 var(--sans); border: 1px solid var(--gold); color: var(--bg); background: var(--gold);
+  border-radius: 999px; padding: .85rem 1.3rem; cursor: pointer; min-height: 44px;
+}
+button.ghost { background: transparent; color: var(--glow); }
+button.quiet { background: transparent; color: var(--muted); border-color: var(--line); }
+button:disabled { opacity: .45; cursor: default; }
+.row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+.stack > * + * { margin-top: .8rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem; }
+input, textarea, select {
+  width: 100%; font: inherit; color: var(--text); background: var(--surface2); border: 1px solid var(--line);
+  border-radius: 10px; padding: .75rem .85rem;
+}
+textarea { min-height: 6rem; resize: vertical; }
+input:focus, textarea:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
+label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
+.pin { display: flex; justify-content: center; gap: .8rem; margin: 1.4rem 0; }
+.pin span { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--gold); }
+.pin span.on { background: var(--gold); }
+.keypad { display: grid; grid-template-columns: repeat(3, 76px); gap: 14px; justify-content: center; }
+.keypad button { width: 76px; height: 76px; border-radius: 50%; font: 500 1.6rem var(--sans); background: var(--surface); color: var(--text); border: 1px solid var(--line); padding: 0; }
+.keypad button.blank { visibility: hidden; }
+.banner { position: fixed; left: 12px; right: 12px; bottom: calc(var(--safe-b) + 12px); z-index: 50; max-width: 616px; margin: 0 auto;
+  background: var(--surface2); border: 1px solid var(--gold); border-radius: var(--radius); padding: .8rem 1rem; display: flex; gap: .8rem; align-items: center; justify-content: space-between; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--safe-t) + 14px); z-index: 60; background: var(--surface2);
+  border: 1px solid var(--line); border-radius: 999px; padding: .55rem 1.1rem; font-size: .92rem; max-width: 90vw; }
+.sheet-bg { position: fixed; inset: 0; background: #0009; z-index: 40; display: flex; align-items: flex-end; justify-content: center; }
+.sheet { background: var(--surface); border-top: 1px solid var(--gold); border-radius: 20px 20px 0 0; width: 100%; max-width: 640px;
+  padding: 1.2rem 1.2rem calc(var(--safe-b) + 1.2rem); max-height: 88vh; overflow: auto; }
+.pill { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: .15rem .6rem; font-size: .8rem; color: var(--muted); }
+.pill.ok { border-color: var(--green); color: #9cc7b6; }
+.pill.wait { border-color: var(--gold); color: var(--glow); }
+.spinner { width: 28px; height: 28px; border: 3px solid var(--line); border-top-color: var(--gold); border-radius: 50%; animation: spin 1s linear infinite; margin: 1rem auto; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+
+/* ---- Editor ---- */
+.tabs { display: flex; gap: .4rem; overflow-x: auto; margin: .2rem 0 1rem; padding-bottom: .2rem; }
+.tabs button { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: .55rem .9rem; min-height: 40px; white-space: nowrap; font-size: .92rem; }
+.tabs button.on { color: var(--bg); background: var(--gold); border-color: var(--gold); }
+.badge { display: inline-block; min-width: 1.3em; padding: 0 .35em; margin-left: .3em; border-radius: 999px; background: var(--glow); color: var(--bg); font-size: .78rem; }
+.list > .card + .card { margin-top: .7rem; }
+.quote { font-family: var(--serif); font-size: 1.08rem; color: var(--text); margin: .5rem 0; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0; }
+.chips button { background: transparent; color: var(--glow); border: 1px solid var(--line); padding: .4rem .7rem; min-height: 0; font-weight: 500; font-size: .85rem; text-align: left; }
+.daygrid { display: grid; grid-template-columns: 2.4rem 1fr; gap: .2rem .8rem; }
+.code { font-family: ui-monospace, monospace; font-size: .78rem; word-break: break-all; background: var(--surface2); padding: .6rem; border-radius: 8px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: .2rem .9rem; font-size: .92rem; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+// ===== kalender27 · gemeinsamer Kern (Krypto, Speicher, Worker-Zugriff) =====
+const te = new TextEncoder(), td = new TextDecoder();
+const b64u = (bytes) => { let s = ""; for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = (str) => { const s = String(str).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(str).length + 3) % 4); const bin = atob(s); const o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; };
+const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
+const randId = () => b64u(rand(16));
+const sha256 = async (d) => new Uint8Array(await crypto.subtle.digest("SHA-256", typeof d === "string" ? te.encode(d) : d));
+const canonJwk = (j) => j.kty === "RSA" ? { e: j.e, kty: "RSA", n: j.n } : { crv: j.crv, kty: "EC", x: j.x, y: j.y };
+const canonKeys = (encPub, sigPub) => JSON.stringify({ enc: canonJwk(encPub), sig: canonJwk(sigPub) });
+const fingerprint = async (encPub, sigPub) => b64u(await sha256(canonKeys(encPub, sigPub)));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function hmac(keyStr, msg) {
+  const k = await crypto.subtle.importKey("raw", te.encode(keyStr), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64u(await crypto.subtle.sign("HMAC", k, te.encode(msg)));
+}
+
+// ---- Geräteschlüssel ----
+async function generateDeviceKeys() {
+  const enc = await crypto.subtle.generateKey({ name: "RSA-OAEP", modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["encrypt", "decrypt"]);
+  const sig = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  return {
+    encPrivJwk: await crypto.subtle.exportKey("jwk", enc.privateKey),
+    sigPrivJwk: await crypto.subtle.exportKey("jwk", sig.privateKey),
+    encPub: canonJwk(await crypto.subtle.exportKey("jwk", enc.publicKey)),
+    sigPub: canonJwk(await crypto.subtle.exportKey("jwk", sig.publicKey)),
+  };
+}
+async function importDeviceKeys(k) {
+  return {
+    encPriv: await crypto.subtle.importKey("jwk", k.encPrivJwk, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["decrypt"]),
+    sigPriv: await crypto.subtle.importKey("jwk", k.sigPrivJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]),
+  };
+}
+
+// ---- Symmetrisch (AES-GCM) ----
+async function aesKeyFromRaw(raw, usage) { return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, usage); }
+async function aesSeal(rawKey, value) {
+  const iv = rand(12);
+  const k = await aesKeyFromRaw(rawKey, ["encrypt"]);
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, te.encode(JSON.stringify(value)));
+  return { iv: b64u(iv), ct: b64u(ct) };
+}
+async function aesOpen(rawKey, box) {
+  const k = await aesKeyFromRaw(rawKey, ["decrypt"]);
+  return JSON.parse(td.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64u(box.iv) }, k, unb64u(box.ct))));
+}
+
+// ---- Passwort/PIN → Schlüssel ----
+async function deriveKey(secret, salt, iterations) {
+  const base = await crypto.subtle.importKey("raw", te.encode(secret), "PBKDF2", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, base, 256));
+}
+
+// ---- Ende-zu-Ende an einen öffentlichen Schlüssel ----
+async function sealFor(encPub, value) {
+  const pub = await crypto.subtle.importKey("jwk", { ...encPub, alg: "RSA-OAEP-256", ext: true }, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
+  const raw = rand(32);
+  const box = await aesSeal(raw, value);
+  const ek = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, pub, raw);
+  return JSON.stringify({ v: 1, ek: b64u(ek), iv: box.iv, ct: box.ct });
+}
+async function openSealed(encPriv, sealed) {
+  const s = JSON.parse(sealed);
+  const raw = new Uint8Array(await crypto.subtle.decrypt({ name: "RSA-OAEP" }, encPriv, unb64u(s.ek)));
+  return aesOpen(raw, s);
+}
+
+// ---- Nachrichten-Signatur (Ende-zu-Ende) ----
+const msgSigInput = (m) => [m.id, m.from, m.to, m.seq, m.payload].join("|");
+async function signMsg(sigPriv, m) { return b64u(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, sigPriv, te.encode(msgSigInput(m)))); }
+async function verifyMsg(sigPub, m, sig) {
+  const k = await crypto.subtle.importKey("jwk", sigPub, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, k, unb64u(sig), te.encode(msgSigInput(m)));
+}
+
+// ---- Lösungswort ----
+function normalizeWord(w) {
+  return String(w || "").toUpperCase().replace(/Ä/g, "AE").replace(/Ö/g, "OE").replace(/Ü/g, "UE").replace(/ß/g, "SS").replace(/[^A-Z0-9]/g, "");
+}
+async function solutionHash(salt, word) { return b64u(await sha256(salt + "|" + normalizeWord(word))); }
+
+// ---- IndexedDB (ein einfacher Schlüssel-Wert-Speicher) ----
+function idb(dbName) {
+  const open = () => new Promise((res, rej) => {
+    const r = indexedDB.open(dbName, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const tx = async (mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction("kv", mode); const st = t.objectStore("kv");
+      const req = fn(st);
+      t.oncomplete = () => { db.close(); res(req && req.result); };
+      t.onerror = () => { db.close(); rej(t.error); };
+    });
+  };
+  return {
+    get: (k) => tx("readonly", (s) => s.get(k)),
+    set: (k, v) => tx("readwrite", (s) => s.put(v, k)),
+    del: (k) => tx("readwrite", (s) => s.delete(k)),
+  };
+}
+
+// ---- PIN-geschützter Zustand ----
+const PIN_ITER = 200000;
+function vault(dbName) {
+  const db = idb(dbName);
+  let key = null, salt = null;
+  return {
+    async exists() { return !!(await db.get("vault")); },
+    async create(pin, state) {
+      salt = rand(16); key = await deriveKey(pin, salt, PIN_ITER);
+      await this.save(state);
+    },
+    async unlock(pin) {
+      const v = await db.get("vault"); if (!v) throw new Error("kein Speicher");
+      const s = unb64u(v.salt); const k = await deriveKey(pin, s, PIN_ITER);
+      try { const state = await aesOpen(k, v.box); key = k; salt = s; return state; }
+      catch { throw new Error("PIN falsch"); }
+    },
+    async save(state) {
+      if (!key) throw new Error("gesperrt");
+      await db.set("vault", { v: 1, salt: b64u(salt), box: await aesSeal(key, state) });
+    },
+    lock() { key = null; },
+    async wipe() { key = null; await db.del("vault"); },
+    get unlocked() { return !!key; },
+  };
+}
+
+// ---- Worker-Zugriff ----
+function workerApi(base, getDev, getSimNow) {
+  base = String(base).replace(/\/+$/, "");
+  return async function call(method, path, body) {
+    const text = body === undefined ? "" : JSON.stringify(body);
+    const h = {};
+    if (text) h["Content-Type"] = "application/json";
+    const dev = getDev && getDev();
+    if (dev && dev.id && dev.sigPriv) {
+      const ts = String(Date.now()), nonce = randId();
+      const signed = [method, path, ts, nonce, b64u(await sha256(text))].join("\n");
+      const sig = b64u(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, dev.sigPriv, te.encode(signed)));
+      Object.assign(h, { "X-Device": dev.id, "X-Ts": ts, "X-Nonce": nonce, "X-Sig": sig });
+    }
+    const sim = getSimNow && getSimNow();
+    if (sim) h["X-Sim-Now"] = String(sim);
+    let res;
+    try { res = await fetch(base + path, { method, headers: h, body: text || undefined, cache: "no-store" }); }
+    catch (e) { const err = new Error("offline"); err.offline = true; throw err; }
+    let data = null; try { data = await res.json(); } catch {}
+    if (!res.ok) { const err = new Error((data && data.error) || ("HTTP " + res.status)); err.status = res.status; err.data = data; throw err; }
+    return data;
+  };
+}
+
+// ---- kleine DOM-Helfer ----
+const $ = (sel, root = document) => root.querySelector(sel);
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "html") el.innerHTML = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
+  return el;
+}
+function renderLetter(text) {
+  const lines = String(text).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter((l) => l.length);
+  const out = []; let i = 0;
+  while (i < lines.length) {
+    let j = i;
+    while (j < lines.length && i > 0 && lines[j].length < 46 && !/^(Dein|P\.S\.)/.test(lines[j])) j++;
+    if (j - i >= 4) { out.push(h("p", { class: "verse" }, ...lines.slice(i, j).flatMap((l, k) => k ? [h("br"), l] : [l]))); i = j; continue; }
+    const l = lines[i];
+    if (i === 0) out.push(h("p", { class: "salutation" }, l));
+    else if (/^P\.S\./.test(l)) out.push(h("p", { class: "ps" }, l));
+    else if (/^Dein( |\.)/.test(l) || /^Frohe Weihnachten/.test(l) || /^Bis zum/.test(l)) out.push(h("p", { class: "closing" }, l));
+    else out.push(h("p", {}, l));
+    i++;
+  }
+  return out;
+}
+async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
+const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// ===== Ende Kern =====
+
+
+// ======================= Konfiguration =======================
+const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
+const APP_VERSION = "m2-1";
+const LOCK_AFTER_MS = 2 * 60 * 1000;
+const NOTES = { // ✎ warme Standardtexte
+  accept: ["Angenommen! Ich freue mich schon darauf.", "Abgemacht. Viel Spaß beim Weitersuchen!", "Sehr gern. Der Tipp ist unterwegs."],
+  counter: ["Viel zu großzügig für so einen kleinen Tipp. Wie wäre es damit?", "Ich hätte da einen anderen Vorschlag:", "Fast perfekt. Ich hätte nur eine kleine Änderung:"],
+  reject: ["Hmm, da geht noch was. Überrasch mich!", "Fast! Magst du noch einmal nachlegen?", "Heute bin ich wählerisch. Probier es gern noch einmal."],
+};
+
+// ======================= Zustand =======================
+const V = vault("advent27-editor-" + CONFIG.env);
+let S = null, K = null, tab = "inbox", hiddenAt = 0, pollTimer = null, pairTimer = null, syncing = false;
+const api = workerApi(CONFIG.worker, () => (S && K ? { id: S.deviceId, sigPriv: K.sigPriv } : null));
+const save = () => V.save(S);
+const appUrl = () => new URL("../", location.href).href;
+
+function toast(text, ms = 3200) { const t = h("div", { class: "toast", role: "status" }, text); document.body.append(t); setTimeout(() => t.remove(), ms); }
+function show(...nodes) { document.getElementById("app").replaceChildren(...nodes); }
+function sheet(...nodes) {
+  const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } }, h("div", { class: "sheet" }, ...nodes));
+  document.body.append(bg); return () => bg.remove();
+}
+function download(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/octet-stream" }));
+  const a = h("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+const fmt = (ts) => new Date(ts).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+// ======================= Start =======================
+window.addEventListener("load", async () => {
+  registerSW();
+  if (await V.exists()) return showUnlock();
+  showWelcome();
+});
+
+function showWelcome() {
+  show(h("h1", {}, "Werkstatt 2027"),
+    h("p", {}, "Hier entstehen die Briefe, und hier beantwortest du ihre Angebote."),
+    h("div", { class: "card stack" },
+      h("h3", {}, "Neu einrichten"),
+      h("p", { class: "small muted" }, "Einmalig mit dem Einrichtungscode aus dem Worker."),
+      h("button", { onclick: () => choosePin((pin) => askSetupCode(pin)) }, "Einrichten")),
+    h("div", { style: "height:1rem" }),
+    h("div", { class: "card stack" },
+      h("h3", {}, "Aus Backup wiederherstellen"),
+      h("p", { class: "small muted" }, "Zum Beispiel auf einem neuen Handy."),
+      h("button", { class: "ghost", onclick: restoreBackup }, "Backup laden")),
+    h("p", { class: "small muted", style: "margin-top:1.5rem" }, "Version " + APP_VERSION + " · " + CONFIG.env.toUpperCase()));
+}
+
+function pinPad(title, subtitle, onDone, extra) {
+  let pin = "";
+  const dots = h("div", { class: "pin" }, ...[0, 1, 2, 3].map(() => h("span")));
+  const msg = h("p", { class: "center muted small", "aria-live": "polite" }, subtitle || "");
+  const paint = () => [...dots.children].forEach((s, i) => s.classList.toggle("on", i < pin.length));
+  const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "⌫"].map((k) => h("button", { class: k === "" ? "blank" : "", "aria-label": k === "⌫" ? "löschen" : k, onclick: () => {
+    if (k === "⌫") { pin = pin.slice(0, -1); return paint(); }
+    if (!k || pin.length >= 4) return;
+    pin += k; paint();
+    if (pin.length === 4) { const p = pin; setTimeout(async () => { if (await onDone(p, msg)) { pin = ""; paint(); } }, 120); }
+  } }, k));
+  show(h("h1", { class: "center" }, title), msg, dots, h("div", { class: "keypad" }, ...keys), extra || "");
+}
+function choosePin(next) {
+  pinPad("PIN festlegen", "4 Ziffern. Schützen den Editor auf diesem Gerät.", (p1) => {
+    pinPad("PIN wiederholen", "", async (p2, msg) => {
+      if (p1 !== p2) { msg.textContent = "Die PINs stimmen nicht überein."; setTimeout(() => choosePin(next), 1200); return false; }
+      next(p1);
+    });
+  });
+}
+
+function askSetupCode(pin) {
+  const inp = h("input", { type: "password", autocomplete: "off", placeholder: "SETUP_CODE" });
+  const btn = h("button", { onclick: async () => {
+    btn.disabled = true; btn.textContent = "Richte ein …";
+    try {
+      const keys = await generateDeviceKeys();
+      const r = await api("POST", "/setup", { setupCode: inp.value, encPub: keys.encPub, sigPub: keys.sigPub });
+      S = { v: 1, env: CONFIG.env, deviceId: r.deviceId, keys, her: null, pairing: null, seq: 0, outbox: [], processed: {},
+            content: null, ck: { day: {}, tip: {} }, salts: {}, daykeysFor: null, offers: {}, found: {} };
+      await V.create(pin, S); K = await importDeviceKeys(keys);
+      inp.value = "";
+      toast("Eingerichtet ✨"); enterMain("connect");
+    } catch (e) {
+      btn.disabled = false; btn.textContent = "Einrichten";
+      if (e.status === 409 && CONFIG.env === "test" && !document.getElementById("resetTest")) {
+        btn.after(h("div", { id: "resetTest", class: "card stack", style: "margin-top:1rem" },
+          h("p", { class: "small" }, "Der TEST-Worker ist schon eingerichtet (z. B. durch die Testseite). Du kannst ihn zurücksetzen. Dabei werden alle TEST-Daten im Worker gelöscht."),
+          h("button", { class: "ghost", onclick: async () => {
+            try { await api("POST", "/test/reset", { setupCode: inp.value }); toast("TEST zurückgesetzt. Bitte noch einmal auf „Einrichten“ tippen."); document.getElementById("resetTest").remove(); }
+            catch (x) { toast(x.status === 401 ? "Einrichtungscode falsch." : "Zurücksetzen fehlgeschlagen."); }
+          } }, "TEST-Worker zurücksetzen")));
+      }
+      toast(e.status === 401 ? "Einrichtungscode falsch." : e.status === 409 ? "Der Editor ist bereits eingerichtet. Nutze dein Backup." : e.offline ? "Keine Verbindung zum Worker." : "Fehler: " + e.message, 5000);
+    }
+  } }, "Einrichten");
+  show(h("h1", {}, "Einrichtungscode"), h("p", { class: "small muted" }, "Der Code, den du im Worker als Secret SETUP_CODE angelegt hast. Er wird hier nicht gespeichert."), inp, h("div", { class: "row", style: "margin-top:1rem" }, btn));
+}
+
+function showUnlock() {
+  stopPolling();
+  pinPad("Werkstatt 2027", "PIN eingeben", async (pin, msg) => {
+    msg.textContent = "Einen Moment …";
+    try { S = await V.unlock(pin); K = await importDeviceKeys(S.keys); enterMain(); }
+    catch { msg.textContent = "PIN falsch."; return true; }
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+  if (V.unlocked && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER_MS) { V.lock(); S = null; K = null; return showUnlock(); }
+  hiddenAt = 0;
+  if (S) sync(true);
+});
+
+// ======================= Hauptbereich =======================
+async function enterMain(startTab) {
+  if (startTab) tab = startTab;
+  render();
+  await sync(true);
+  startPolling();
+}
+const openOffers = () => Object.values(S.offers).filter((o) => o.status === "open").sort((a, b) => a.ts - b.ts);
+
+function render() {
+  if (!S) return;
+  stopPairPoll();
+  const n = openOffers().length;
+  const tabs = [["inbox", "Eingang"], ["days", "Tage"], ["connect", "Verbindung"], ["content", "Inhalte"], ["more", "Mehr"]];
+  const bar = h("div", { class: "tabs" }, ...tabs.map(([id, label]) => h("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; render(); } }, label, id === "inbox" && n ? h("span", { class: "badge" }, String(n)) : "")));
+  const body = { inbox: viewInbox, days: viewDays, connect: viewConnect, content: viewContent, more: viewMore }[tab]();
+  show(h("h1", {}, "Werkstatt"), bar, body);
+}
+
+// ---------- Eingang ----------
+function viewInbox() {
+  const list = h("div", { class: "list" });
+  const open = openOffers();
+  if (!S.her) list.append(h("p", { class: "card muted" }, "Noch keine Verbindung zu ihrer App. Siehe „Verbindung“."));
+  else if (!open.length) list.append(h("p", { class: "card muted" }, "Gerade keine offenen Angebote. ✨"));
+  for (const o of open) {
+    list.append(h("div", { class: "card" },
+      h("div", { class: "row" }, h("span", { class: "pill wait" }, `Tag ${o.day} · Tipp ${o.level}`), o.edited ? h("span", { class: "pill" }, "✎ angepasst") : "", h("span", { class: "small muted" }, fmt(o.received || o.ts))),
+      h("p", { class: "quote" }, "„" + o.text + "“"),
+      h("div", { class: "row" },
+        h("button", { onclick: () => decide(o, "accept") }, "Annehmen"),
+        h("button", { class: "ghost", onclick: () => decide(o, "counter") }, "Gegenangebot"),
+        h("button", { class: "quiet", onclick: () => decide(o, "reject") }, "Ablehnen"))));
+  }
+  const past = Object.values(S.offers).filter((o) => o.status !== "open").sort((a, b) => b.ts - a.ts).slice(0, 30);
+  const label = { accepted: ["angenommen", "ok"], counter: ["Gegenangebot", "wait"], rejected: ["abgelehnt", ""], withdrawn: ["zurückgezogen", ""] };
+  return h("div", {}, list,
+    past.length ? h("h3", { style: "margin-top:1.6rem" }, "Verlauf") : "",
+    ...past.map((o) => h("p", { class: "small" }, h("span", { class: "pill " + ((label[o.status] || [])[1] || "") }, (label[o.status] || [o.status])[0]), ` Tag ${o.day} · Tipp ${o.level}: „${o.text}“`)),
+    h("p", { class: "small muted", style: "margin-top:1rem" }, h("button", { class: "quiet", onclick: async () => { await sync(); toast("Aktualisiert."); } }, "Jetzt abrufen")));
+}
+
+function decide(o, kind) {
+  const note = h("textarea", { rows: 2 }); note.value = NOTES[kind][0];
+  const chips = h("div", { class: "chips" }, ...NOTES[kind].map((t) => h("button", { onclick: () => { note.value = t; } }, t)));
+  const counter = kind === "counter" ? h("textarea", { rows: 2, placeholder: "Dein Gegenvorschlag" }) : null;
+  const title = { accept: "Annehmen", counter: "Gegenangebot", reject: "Ablehnen" }[kind];
+  const close = sheet(h("h3", {}, title + ` · Tag ${o.day} · Tipp ${o.level}`), h("p", { class: "quote" }, "„" + o.text + "“"),
+    counter ? h("label", {}, "Dein Vorschlag") : "", counter || "",
+    h("label", {}, "Deine Nachricht an sie"), chips, note,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        if (kind === "counter" && !counter.value.trim()) return toast("Bitte einen Gegenvorschlag eintragen.");
+        const msg = { type: "decision", offerId: o.offerId, day: o.day, level: o.level, result: kind, note: note.value.trim() };
+        if (kind === "accept") {
+          const tk = S.ck.tip[o.day + "-" + o.level];
+          if (!tk) return toast("Für diesen Tag sind noch keine Inhalte importiert.");
+          msg.tipKey = tk;
+        }
+        if (kind === "counter") msg.counterText = counter.value.trim();
+        o.status = kind === "accept" ? "accepted" : kind === "counter" ? "counter" : "rejected";
+        o.note = msg.note; if (msg.counterText) o.counterText = msg.counterText; o.decided = Date.now();
+        close(); await queue(msg); toast("Gesendet ✨"); render();
+      } }, "Senden"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ---------- Tage ----------
+function viewDays() {
+  if (!S.content) return h("p", { class: "card muted" }, "Noch keine Inhalte importiert. Siehe „Inhalte“.");
+  const wrap = h("div", { class: "list" });
+  for (let d = 1; d <= 24; d++) {
+    const c = S.content.days[d];
+    const tips = [1, 2, 3].filter((l) => Object.values(S.offers).some((o) => o.day === d && o.level === l && o.status === "accepted")).length;
+    const open = Object.values(S.offers).some((o) => o.day === d && o.status === "open");
+    wrap.append(h("div", { class: "card" },
+      h("div", { class: "row" }, h("strong", { class: "gold" }, String(d)), h("span", {}, c ? c.title : "– kein Inhalt –"),
+        S.found[d] ? h("span", { class: "pill ok" }, "gefunden") : "", tips ? h("span", { class: "pill" }, tips + "/3 Tipps") : "", open ? h("span", { class: "pill wait" }, "Angebot offen") : ""),
+      c ? h("dl", { class: "kv", style: "margin-top:.5rem" }, h("dt", {}, "Versteck"), h("dd", {}, c.hiding || "–"), h("dt", {}, "Wort"), h("dd", {}, c.solution || "–")) : ""));
+  }
+  return wrap;
+}
+
+// ---------- Verbindung ----------
+function viewConnect() {
+  const box = h("div", { class: "stack" });
+  if (S.her) box.append(h("div", { class: "card" }, h("h3", {}, "Verbunden ✨"), h("p", { class: "small muted" }, "Ihr Gerät: " + S.her.id.slice(0, 8) + "…"),
+    h("p", { class: "small muted" }, S.daykeysFor === S.her.id ? "Tagesschlüssel sind hinterlegt." : "Tagesschlüssel noch nicht hochgeladen (siehe „Inhalte“).")));
+  else box.append(h("p", { class: "card muted" }, "Noch keine Verbindung."));
+  if (S.pairing) {
+    const code = S.pairing.token + "." + S.pairing.fp;
+    const link = appUrl() + "#p=" + code;
+    const status = h("p", { class: "small" }, h("span", { class: "pill wait" }, "wartet"), " auf ihren Beitritt …");
+    box.append(h("div", { class: "card stack" },
+      h("h3", {}, "Einladung"),
+      h("p", { class: "small muted" }, "Gültig bis " + fmt(S.pairing.expires) + ". Den Link schickst du ihr (z. B. per Messenger). Sie kann alternativ den Code einfügen."),
+      h("label", {}, "Link"), h("div", { class: "code" }, link),
+      h("div", { class: "row" }, h("button", { class: "ghost", onclick: async () => toast((await copyText(link)) ? "Link kopiert." : "Bitte manuell kopieren.") }, "Link kopieren"),
+        h("button", { class: "quiet", onclick: async () => toast((await copyText(code)) ? "Code kopiert." : "Bitte manuell kopieren.") }, "Nur Code kopieren")),
+      status));
+    startPairPoll(status);
+  }
+  box.append(h("button", { class: S.pairing ? "quiet" : "", onclick: newInvite }, S.pairing ? "Neue Einladung erstellen" : "Einladung erstellen"));
+  if (S.her) box.append(h("p", { class: "small muted" }, "Hinweis: Wenn sie mit einer neuen Einladung beitritt, wird ihr bisheriges Gerät gesperrt."));
+  return box;
+}
+
+async function newInvite() {
+  try {
+    const token = b64u(rand(32));
+    const tokenHash = b64u(await sha256(token));
+    const fp = await fingerprint(S.keys.encPub, S.keys.sigPub);
+    const r = await api("POST", "/pair/init", { tokenHash });
+    S.pairing = { token, tokenHash, fp, expires: r.expires }; await save(); render();
+  } catch (e) { toast(e.offline ? "Keine Verbindung zum Worker." : "Fehler: " + e.message); }
+}
+
+function startPairPoll(statusEl) {
+  const tick = async () => {
+    if (!S || !S.pairing || tab !== "connect") return;
+    try {
+      const r = await api("GET", "/pair/status?tokenHash=" + encodeURIComponent(S.pairing.tokenHash));
+      if (r.state === "expired") { statusEl.textContent = "Abgelaufen. Bitte eine neue Einladung erstellen."; return; }
+      if (r.state === "joined") {
+        const expect = await hmac(S.pairing.token, canonKeys(r.her.encPub, r.her.sigPub));
+        if (expect !== r.her.mac) { statusEl.textContent = "⚠️ Die Schlüssel passen nicht zur Einladung. Nicht bestätigt. Bitte neue Einladung erstellen."; return; }
+        await api("POST", "/pair/confirm", { herId: r.her.id });
+        S.her = { id: r.her.id, encPub: r.her.encPub, sigPub: r.her.sigPub }; S.pairing = null; S.daykeysFor = null; await save();
+        toast("Verbunden ✨");
+        if (S.content) await uploadDaykeys(true);
+        return render();
+      }
+    } catch (e) { /* nächster Versuch */ }
+    pairTimer = setTimeout(tick, 4000);
+  };
+  pairTimer = setTimeout(tick, 1500);
+}
+function stopPairPoll() { if (pairTimer) { clearTimeout(pairTimer); pairTimer = null; } }
+
+// ---------- Inhalte ----------
+function viewContent() {
+  const file = h("input", { type: "file", accept: ".json,application/json" });
+  const days = S.content ? Object.keys(S.content.days).length : 0;
+  return h("div", { class: "stack" },
+    h("div", { class: "card stack" },
+      h("h3", {}, "1 · Inhalte importieren"),
+      h("p", { class: "small muted" }, "Deine private Inhaltsdatei (JSON, Klartext). Sie bleibt nur hier im Editor, verschlüsselt mit deiner PIN. Nie ins Repo legen."),
+      file, h("button", { onclick: () => importContent(file) }, "Importieren"),
+      days ? h("p", { class: "small" }, h("span", { class: "pill ok" }, days + " Tage"), " importiert") : ""),
+    h("div", { class: "card stack" },
+      h("h3", {}, "2 · content.enc erstellen"),
+      h("p", { class: "small muted" }, "Verschlüsselte Datei für das Repo (neben index.html). Enthält keine Verstecke und keinen Klartext."),
+      h("button", { disabled: !days, onclick: buildContent }, "content.enc herunterladen")),
+    h("div", { class: "card stack" },
+      h("h3", {}, "3 · Tagesschlüssel hochladen"),
+      h("p", { class: "small muted" }, "Verschlüsselt an ihr Gerät. Der Worker gibt sie erst am jeweiligen Tag heraus."),
+      h("button", { disabled: !days || !S.her, onclick: () => uploadDaykeys(false) }, "Hochladen"),
+      S.her && S.daykeysFor === S.her.id ? h("p", { class: "small" }, h("span", { class: "pill ok" }, "hinterlegt")) : ""));
+}
+
+function validateContent(j) {
+  if (!j || !Array.isArray(j.days)) throw new Error("„days“ fehlt");
+  const out = {};
+  for (const d of j.days) {
+    const n = d.day;
+    if (!Number.isInteger(n) || n < 1 || n > 24) throw new Error("ungültiger Tag: " + n);
+    if (out[n]) throw new Error("Tag doppelt: " + n);
+    if (typeof d.letter !== "string" || !d.letter.trim()) throw new Error(`Tag ${n}: Brief fehlt`);
+    if (typeof d.solution !== "string" || !normalizeWord(d.solution)) throw new Error(`Tag ${n}: Lösungswort fehlt`);
+    if (!Array.isArray(d.tips) || d.tips.length !== 3 || d.tips.some((t) => typeof t !== "string" || !t.trim())) throw new Error(`Tag ${n}: genau 3 Tipps nötig`);
+    if (!d.offers || typeof d.offers.tip2 !== "string" || !Array.isArray(d.offers.tip3) || d.offers.tip3.length !== 3) throw new Error(`Tag ${n}: Angebote (tip2, 3× tip3) fehlen`);
+    out[n] = { day: n, title: String(d.title || ""), hiding: String(d.hiding || ""), letter: d.letter, solution: d.solution, tips: d.tips, offers: { tip2: d.offers.tip2, tip3: d.offers.tip3 } };
+  }
+  return out;
+}
+
+async function importContent(file) {
+  const f = file.files && file.files[0]; if (!f) return toast("Bitte eine Datei auswählen.");
+  try {
+    const days = validateContent(JSON.parse(await f.text()));
+    S.content = { year: CONFIG.year, days };
+    for (const d of Object.keys(days)) {
+      if (!S.ck.day[d]) S.ck.day[d] = b64u(rand(32));
+      if (!S.salts[d]) S.salts[d] = b64u(rand(16));
+      for (const l of [1, 2, 3]) if (!S.ck.tip[d + "-" + l]) S.ck.tip[d + "-" + l] = b64u(rand(32));
+    }
+    S.daykeysFor = null; await save();
+    toast(Object.keys(days).length + " Tage importiert ✨");
+    if (S.her) await uploadDaykeys(true);
+    render();
+  } catch (e) { toast("Import fehlgeschlagen: " + e.message, 6000); }
+}
+
+async function buildContent() {
+  const out = { v: 1, env: CONFIG.env, year: CONFIG.year, generated: new Date().toISOString(), days: {} };
+  for (const [d, c] of Object.entries(S.content.days)) {
+    const solution = { salt: S.salts[d], hash: await solutionHash(S.salts[d], c.solution) };
+    out.days[d] = {
+      blob: await aesSeal(unb64u(S.ck.day[d]), { day: Number(d), title: c.title, letter: c.letter, solution, offers: c.offers }),
+      tips: await Promise.all([1, 2, 3].map((l) => aesSeal(unb64u(S.ck.tip[d + "-" + l]), c.tips[l - 1]))),
+    };
+  }
+  download("content.enc", JSON.stringify(out));
+  toast("content.enc erstellt. Bitte ins Repo neben index.html legen.", 5000);
+}
+
+async function uploadDaykeys(silent) {
+  if (!S.her || !S.content) return;
+  try {
+    const keys = [];
+    for (const d of Object.keys(S.content.days)) keys.push({ day: Number(d), payload: await sealFor(S.her.encPub, { day: Number(d), key: S.ck.day[d] }) });
+    await api("PUT", "/daykeys", { keys });
+    S.daykeysFor = S.her.id; await save();
+    if (!silent) toast("Tagesschlüssel hinterlegt ✨");
+    render();
+  } catch (e) { toast("Hochladen fehlgeschlagen: " + (e.offline ? "keine Verbindung" : e.message)); }
+}
+
+// ---------- Mehr ----------
+function viewMore() {
+  return h("div", { class: "stack" },
+    h("div", { class: "card stack" },
+      h("h3", {}, "Ihre App"), h("p", { class: "small muted" }, "Adresse ihres Kalenders:"), h("div", { class: "code" }, appUrl())),
+    h("div", { class: "card stack" },
+      h("h3", {}, "Backup"),
+      h("p", { class: "small muted" }, "Enthält alle Schlüssel und Inhalte, verschlüsselt mit einem Passwort deiner Wahl. Ohne Backup sind die Schlüssel bei Verlust dieses Geräts weg."),
+      h("button", { class: "ghost", onclick: exportBackup }, "Backup herunterladen")),
+    h("div", { class: "row" }, h("button", { class: "quiet", onclick: () => { V.lock(); S = null; K = null; showUnlock(); } }, "Sperren")),
+    h("p", { class: "small muted" }, "Version " + APP_VERSION + " · " + CONFIG.env.toUpperCase()));
+}
+
+function exportBackup() {
+  const p1 = h("input", { type: "password", placeholder: "Backup-Passwort (mind. 10 Zeichen)", autocomplete: "new-password" });
+  const p2 = h("input", { type: "password", placeholder: "Wiederholen", autocomplete: "new-password" });
+  const close = sheet(h("h3", {}, "Backup-Passwort"), h("p", { class: "small muted" }, "Nicht die PIN. Gut merken, es lässt sich nicht wiederherstellen."), p1, h("div", { style: "height:.5rem" }), p2,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        if (p1.value.length < 10) return toast("Bitte mindestens 10 Zeichen.");
+        if (p1.value !== p2.value) return toast("Die Passwörter sind verschieden.");
+        const salt = rand(16); const key = await deriveKey(p1.value, salt, 600000);
+        const file = { kind: "werkstatt-backup", v: 1, env: CONFIG.env, created: new Date().toISOString(), salt: b64u(salt), box: await aesSeal(key, S) };
+        close(); download(`werkstatt-backup-${CONFIG.env}-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(file));
+        toast("Backup erstellt. Sicher aufbewahren, nicht ins Repo.", 5000);
+      } }, "Erstellen"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+function restoreBackup() {
+  const file = h("input", { type: "file", accept: ".json,application/json" });
+  const pw = h("input", { type: "password", placeholder: "Backup-Passwort" });
+  const close = sheet(h("h3", {}, "Backup laden"), file, h("div", { style: "height:.5rem" }), pw,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        try {
+          const j = JSON.parse(await file.files[0].text());
+          if (j.kind !== "werkstatt-backup") throw new Error("keine Backup-Datei");
+          if (j.env !== CONFIG.env) throw new Error("Backup gehört zu " + j.env.toUpperCase());
+          const key = await deriveKey(pw.value, unb64u(j.salt), 600000);
+          const state = await aesOpen(key, j.box).catch(() => { throw new Error("Passwort falsch"); });
+          close();
+          choosePin(async (pin) => { S = state; await V.create(pin, S); K = await importDeviceKeys(S.keys); toast("Wiederhergestellt ✨"); enterMain("inbox"); });
+        } catch (e) { toast("Laden fehlgeschlagen: " + e.message, 5000); }
+      } }, "Laden"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ======================= Nachrichten =======================
+async function queue(obj) {
+  if (!S.her) throw new Error("keine Verbindung");
+  const m = { id: randId(), from: S.deviceId, to: S.her.id, seq: ++S.seq, payload: await sealFor(S.her.encPub, obj) };
+  S.outbox.push({ id: m.id, seq: m.seq, payload: m.payload, sig: await signMsg(K.sigPriv, m) });
+  await save(); await flush();
+}
+async function flush() {
+  while (S.outbox.length) {
+    try { await api("POST", "/msg", S.outbox[0]); S.outbox.shift(); await save(); }
+    catch (e) { if (e.offline || e.status >= 500 || e.status === 429) return; S.outbox.shift(); await save(); }
+  }
+}
+
+async function sync(silent) {
+  if (!S || !K || syncing) return;
+  syncing = true;
+  let fresh = 0;
+  try {
+    await flush();
+    if (!S.her) return;
+    const inbox = await api("GET", "/msg");
+    const ids = [];
+    for (const r of inbox.messages || []) {
+      ids.push(r.id);
+      if (S.processed[r.id] || r.from_id !== S.her.id) continue;
+      const m = { id: r.id, from: r.from_id, to: r.to_id, seq: r.seq, payload: r.payload };
+      if (!(await verifyMsg(S.her.sigPub, m, r.sig))) continue;
+      try { fresh += handle(await openSealed(K.encPriv, r.payload)); } catch {}
+      S.processed[r.id] = Date.now();
+    }
+    if (ids.length) { await save(); await api("POST", "/ack", { ids }); }
+  } catch (e) { if (!silent) toast(e.offline ? "Keine Verbindung zum Worker." : "Fehler: " + e.message); }
+  finally { syncing = false; }
+  if (fresh) toast(fresh === 1 ? "Ein neues Angebot ✨" : fresh + " neue Angebote ✨");
+  if (fresh || !silent) render();
+}
+
+function handle(msg) {
+  if (msg.type === "offer") {
+    if (S.offers[msg.offerId]) return 0;
+    S.offers[msg.offerId] = { offerId: msg.offerId, day: msg.day, level: msg.level, kind: msg.kind, text: msg.text, edited: !!msg.edited, ts: msg.ts, received: Date.now(), status: "open" };
+    return 1;
+  }
+  if (msg.type === "withdraw") { const o = S.offers[msg.offerId]; if (o && (o.status === "open" || o.status === "counter")) o.status = "withdrawn"; return 0; }
+  if (msg.type === "found") { S.found[msg.day] = { via: msg.via, ts: Date.now() }; return 0; }
+  return 0;
+}
+
+function startPolling() { if (!pollTimer) pollTimer = setInterval(() => document.visibilityState === "visible" && sync(true), 30000); }
+function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+// ======================= Service Worker & Update =======================
+function registerSW() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("sw.js").then((reg) => {
+    const offer = (w) => {
+      if (document.querySelector(".banner")) return;
+      const b = h("div", { class: "banner" }, h("span", {}, "Neue Version verfügbar."), h("button", { onclick: () => { w.postMessage("skipWaiting"); b.remove(); } }, "Aktualisieren"));
+      document.body.append(b);
+    };
+    if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+    reg.addEventListener("updatefound", () => { const w = reg.installing; if (w) w.addEventListener("statechange", () => { if (w.state === "installed" && navigator.serviceWorker.controller) offer(w); }); });
+  }).catch(() => {});
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!reloaded) { reloaded = true; location.reload(); } });
+}
+</script>
+</body>
+</html>
