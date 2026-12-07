@@ -74,10 +74,24 @@ label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 
+/* ---- M3-2: Navigation & Zähler ---- */
+.back { display: inline-flex; align-items: center; gap: .45rem; border: 1px solid var(--line); background: var(--surface); color: var(--glow);
+  border-radius: 999px; padding: .55rem 1.05rem .55rem .85rem; min-height: 44px; font: 600 .95rem var(--sans); cursor: pointer; margin: .2rem 0 .6rem; }
+.back::before { content: ""; width: .5rem; height: .5rem; border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); margin-top: 1px; }
+.back:active, .linkbtn:active, button:active { transform: scale(.98); }
+.linkbtn { display: inline-flex; align-items: center; border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px;
+  padding: .45rem .9rem; min-height: 36px; font: 500 .86rem var(--sans); text-decoration: none; cursor: pointer; margin-top: .5rem; }
+.count { position: absolute; top: -5px; right: -5px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--glow); color: var(--bg);
+  font: 700 .75rem/20px var(--sans); text-align: center; box-shadow: 0 0 0 2px var(--bg); }
+.sheet { position: relative; }
+.sheet-close { position: absolute; top: .7rem; right: .7rem; width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%;
+  background: var(--surface2); border: 1px solid var(--line); color: var(--muted); font: 400 1.1rem/1 var(--sans); }
+.sheet > h3:first-of-type { padding-right: 3rem; }
+
 /* ---- App ---- */
 .top { display: flex; align-items: center; justify-content: space-between; margin: .4rem 0 1rem; }
 .top h1 { margin: 0; }
-.iconbtn { background: transparent; border: 1px solid var(--line); color: var(--muted); width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.15rem; }
+.iconbtn { position: relative; background: transparent; border: 1px solid var(--line); color: var(--muted); width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.15rem; }
 .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; position: relative; z-index: 1; }
 .door { aspect-ratio: 1 / 1.08; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--gold);
   font: 500 1.55rem var(--serif); display: flex; align-items: center; justify-content: center; position: relative; padding: 0; min-height: 0; }
@@ -96,7 +110,6 @@ label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
 .letter .verse { font-style: italic; padding-left: 1rem; border-left: 2px solid var(--gold); }
 .letter .closing { margin-bottom: .2em; }
 .letter .ps { font-size: .98rem; color: #d9d2c4; margin-top: 1.2em; }
-.back { background: transparent; border: 0; color: var(--glow); padding: .4rem 0; font-weight: 600; min-height: 0; }
 .tip { display: flex; gap: .8rem; align-items: flex-start; padding: .8rem 0; border-top: 1px solid var(--line); }
 .tip:first-of-type { border-top: 0; }
 .tip .n { flex: none; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--gold); color: var(--gold); display: flex; align-items: center; justify-content: center; font-family: var(--serif); }
@@ -112,7 +125,6 @@ label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
 .voucher + .voucher { margin-top: .8rem; }
 .voucher .quote { font-family: var(--serif); font-size: 1.1rem; margin: .4rem 0 .6rem; }
 .voucher.done { opacity: .6; }
-.linkbtn { background: none; border: 0; color: var(--muted); text-decoration: underline; padding: .3rem 0; min-height: 0; font-weight: 500; font-size: .88rem; }
 .note { border-left: 2px solid var(--gold); padding-left: .7rem; color: #d9d2c4; font-style: italic; }
 </style>
 </head>
@@ -338,7 +350,7 @@ async function enablePush(api) {
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m3-1";
+const APP_VERSION = "m3-2";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
   "z. B. ein Kuss, ein Kompliment, ein Lächeln …",
@@ -362,6 +374,7 @@ const api = workerApi(CONFIG.worker, () => (S && K ? { id: S.deviceId, sigPriv: 
 const nowEff = () => simNow() || Date.now();
 const readOnly = () => nowEff() >= berlinMidnight(CONFIG.year + 1, 0, 6);      // ab 6. Januar: Lesemodus
 const vouchersClosed = () => nowEff() >= berlinMidnight(CONFIG.year + 1, 1, 1); // ab 1. Februar: Rest erlassen
+const openVoucherCount = () => vouchersClosed() ? 0 : S.vouchers.filter((v) => v.status === "offen").length;
 function absentActive() {
   if (!S || !S.absent || !S.absent.on) return false;
   const d = localDate(nowEff()); return d >= S.absent.from && d <= S.absent.to;
@@ -376,9 +389,17 @@ function toast(text, ms = 3200) {
   const t = h("div", { class: "toast", role: "status" }, text);
   document.body.append(t); setTimeout(() => t.remove(), ms);
 }
-function show(...nodes) { const r = root(); r.replaceChildren(...nodes); window.scrollTo(0, 0); }
+let lastViewKey = "";
+function show(...nodes) {
+  const key = current.view + ":" + (current.day || "");
+  const y = window.scrollY;
+  root().replaceChildren(...nodes);
+  window.scrollTo(0, key === lastViewKey ? y : 0);
+  lastViewKey = key;
+}
 function sheet(...nodes) {
-  const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } }, h("div", { class: "sheet" }, ...nodes));
+  const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } },
+    h("div", { class: "sheet", role: "dialog" }, h("button", { class: "sheet-close", "aria-label": "Schließen", onclick: () => bg.remove() }, "✕"), ...nodes));
   document.body.append(bg); return () => bg.remove();
 }
 
@@ -569,7 +590,7 @@ function showCalendar() {
   }
   show(
     h("div", { class: "top" }, h("h1", {}, "Advent 2027"), h("div", { class: "topbtns" },
-      h("button", { class: "iconbtn", "aria-label": "Gutscheine", onclick: showVouchers }, "✦"),
+      h("button", { class: "iconbtn", "aria-label": "Gutscheine", onclick: showVouchers }, "✦", openVoucherCount() ? h("span", { class: "count" }, String(openVoucherCount())) : ""),
       h("button", { class: "iconbtn", "aria-label": "Einstellungen", onclick: showSettings }, "⚙"))),
     contentError ? h("p", { class: "card small muted" }, CONFIG.env === "test" ? "TEST: " + contentError : "Die Briefe sind gerade noch unterwegs. Schau gleich noch einmal vorbei.") : "",
     readOnly() ? h("p", { class: "card small" }, "Der Kalender ist jetzt im Lesemodus. Alle Briefe kannst du weiterhin lesen. ✨") : "",
@@ -630,7 +651,7 @@ async function showDay(d) {
   for (let l = 1; l <= 3; l++) tips.append(await tipRow(d, l, c));
 
   show(
-    h("button", { class: "back", onclick: showCalendar }, "‹ Kalender"),
+    h("button", { class: "back", onclick: showCalendar }, "Kalender"),
     h("h2", {}, c.title || ("Tag " + d)), h("p", { class: "muted small" }, d + ". Dezember"),
     letter, h("div", { style: "height:1rem" }), foundBox, h("div", { style: "height:1rem" }), tips,
   );
@@ -670,7 +691,7 @@ async function tipRow(d, l, c) {
     return row;
   }
   body.append(h("button", { class: "ghost", onclick: () => compose(d, l, c) }, "Tipp " + l + " holen"),
-    h("div", {}, h("button", { class: "linkbtn", onclick: () => askFreeTip(d, l) }, "Um einen Frei-Tipp bitten")));
+    h("div", {}, h("button", { class: "linkbtn", onclick: () => askFreeTip(d, l) }, "✦ Um einen Frei-Tipp bitten")));
   return row;
 }
 
@@ -822,7 +843,13 @@ function handle(msg) {
 
 function startPolling() { if (!pollTimer) pollTimer = setInterval(() => document.visibilityState === "visible" && sync(true), 30000); }
 function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+let rerenderPending = false;
 function rerender() {
+  const a = document.activeElement;
+  if (a && root().contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName)) {
+    if (!rerenderPending) { rerenderPending = true; a.addEventListener("blur", () => { rerenderPending = false; setTimeout(rerender, 50); }, { once: true }); }
+    return;
+  }
   if (current.view === "calendar") showCalendar();
   else if (current.view === "day") showDay(current.day);
   else if (current.view === "vouchers") showVouchers();
@@ -929,8 +956,9 @@ function showVouchers() {
     return card;
   });
   show(
-    h("button", { class: "back", onclick: showCalendar }, "‹ Kalender"),
+    h("button", { class: "back", onclick: showCalendar }, "Kalender"),
     h("h2", {}, "Deine Schatzkiste"),
+    openVoucherCount() ? h("p", {}, h("span", { class: "pill wait" }, openVoucherCount() === 1 ? "1 Gutschein offen" : openVoucherCount() + " Gutscheine offen")) : "",
     h("p", { class: "small muted" }, closed ? "Alles, was noch übrig ist, schenkt dir der Verehrer. ✨" : "Hier sammeln sich deine Gutscheine. Einlösen, wann immer es sich richtig anfühlt. Bis Ende Januar, ganz ohne Eile."),
     ...(cards.length ? cards : [h("p", { class: "card muted" }, "Noch leer. Hier sammeln sich die Gutscheine aus deinen Angeboten.")]),
   );

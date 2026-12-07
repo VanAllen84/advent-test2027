@@ -75,6 +75,20 @@ label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 
+/* ---- M3-2: Navigation & Zähler ---- */
+.back { display: inline-flex; align-items: center; gap: .45rem; border: 1px solid var(--line); background: var(--surface); color: var(--glow);
+  border-radius: 999px; padding: .55rem 1.05rem .55rem .85rem; min-height: 44px; font: 600 .95rem var(--sans); cursor: pointer; margin: .2rem 0 .6rem; }
+.back::before { content: ""; width: .5rem; height: .5rem; border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); margin-top: 1px; }
+.back:active, .linkbtn:active, button:active { transform: scale(.98); }
+.linkbtn { display: inline-flex; align-items: center; border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px;
+  padding: .45rem .9rem; min-height: 36px; font: 500 .86rem var(--sans); text-decoration: none; cursor: pointer; margin-top: .5rem; }
+.count { position: absolute; top: -5px; right: -5px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--glow); color: var(--bg);
+  font: 700 .75rem/20px var(--sans); text-align: center; box-shadow: 0 0 0 2px var(--bg); }
+.sheet { position: relative; }
+.sheet-close { position: absolute; top: .7rem; right: .7rem; width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%;
+  background: var(--surface2); border: 1px solid var(--line); color: var(--muted); font: 400 1.1rem/1 var(--sans); }
+.sheet > h3:first-of-type { padding-right: 3rem; }
+
 /* ---- Editor ---- */
 .tabs { display: flex; gap: .4rem; overflow-x: auto; margin: .2rem 0 1rem; padding-bottom: .2rem; }
 .tabs button { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: .55rem .9rem; min-height: 40px; white-space: nowrap; font-size: .92rem; }
@@ -311,7 +325,7 @@ async function enablePush(api) {
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m3-1";
+const APP_VERSION = "m3-2";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -340,9 +354,15 @@ function ensureState() {
 }
 
 function toast(text, ms = 3200) { const t = h("div", { class: "toast", role: "status" }, text); document.body.append(t); setTimeout(() => t.remove(), ms); }
-function show(...nodes) { document.getElementById("app").replaceChildren(...nodes); }
+let lastTab = "";
+function show(...nodes) {
+  const y = window.scrollY;
+  document.getElementById("app").replaceChildren(...nodes);
+  window.scrollTo(0, tab === lastTab ? y : 0); lastTab = tab;
+}
 function sheet(...nodes) {
-  const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } }, h("div", { class: "sheet" }, ...nodes));
+  const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } },
+    h("div", { class: "sheet", role: "dialog" }, h("button", { class: "sheet-close", "aria-label": "Schließen", onclick: () => bg.remove() }, "✕"), ...nodes));
   document.body.append(bg); return () => bg.remove();
 }
 function download(name, text) {
@@ -453,10 +473,16 @@ const swapRequests = () => Object.values(S.vouchers).filter((v) => v.swap && v.s
 
 function render() {
   if (!S) return;
+  const a = document.activeElement;
+  if (a && document.getElementById("app").contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.type !== "file") {
+    if (!render.pending) { render.pending = true; a.addEventListener("blur", () => { render.pending = false; setTimeout(render, 50); }, { once: true }); }
+    return;
+  }
   stopPairPoll();
   const n = openOffers().length + swapRequests().length;
+  const nv = Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1) ? 0 : Object.values(S.vouchers).filter((v) => v.status === "offen").length;
   const tabs = [["inbox", "Eingang"], ["days", "Tage"], ["vouchers", "Gutscheine"], ["connect", "Verbindung"], ["content", "Inhalte"], ["more", "Mehr"]];
-  const bar = h("div", { class: "tabs" }, ...tabs.map(([id, label]) => h("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; render(); } }, label, id === "inbox" && n ? h("span", { class: "badge" }, String(n)) : "")));
+  const bar = h("div", { class: "tabs" }, ...tabs.map(([id, label]) => h("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; render(); } }, label, id === "inbox" && n ? h("span", { class: "badge" }, String(n)) : "", id === "vouchers" && nv ? h("span", { class: "badge" }, String(nv)) : "")));
   const body = { inbox: viewInbox, days: viewDays, vouchers: viewVouchers, connect: viewConnect, content: viewContent, more: viewMore }[tab]();
   show(h("h1", {}, "Werkstatt"), bar, body);
 }
@@ -569,9 +595,10 @@ function grantTip(d, l) {
 function viewVouchers() {
   const list = Object.values(S.vouchers).sort((a, b) => b.ts - a.ts);
   if (!list.length) return h("p", { class: "card muted" }, "Noch keine Gutscheine.");
+  const nOpen = list.filter((v) => v.status === "offen").length;
   const closed = Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1);
   return h("div", { class: "list" },
-    closed ? h("p", { class: "card small" }, "Ab 1. Februar gelten offene Gutscheine als erlassen.") : "",
+    closed ? h("p", { class: "card small" }, "Ab 1. Februar gelten offene Gutscheine als erlassen.") : nOpen ? h("p", {}, h("span", { class: "pill wait" }, nOpen === 1 ? "1 Gutschein offen" : nOpen + " Gutscheine offen")) : "",
     ...list.map((v) => {
       const st = closed && v.status === "offen" ? "erlassen" : v.status;
       return h("div", { class: "card" },
