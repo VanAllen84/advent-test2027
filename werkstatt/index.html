@@ -280,7 +280,21 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 function renderLetter(text) {
-  const lines = String(text).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter((l) => l.length);
+  const t = String(text).replace(/\r/g, "");
+  if (/\n\s*\n/.test(t)) { // Block-Format (Tagesdateien): Leerzeile = Absatz, Zeilen ohne Leerzeile = Vers
+    const blocks = t.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+    return blocks.map((b, i) => {
+      const lines = b.split("\n").map((l) => l.trim()).filter(Boolean);
+      const withBr = () => lines.flatMap((l, k) => (k ? [h("br"), l] : [l]));
+      if (/^— TEST —/.test(b)) return h("p", { class: "test" }, ...withBr());
+      if (lines.length > 1) return h("p", { class: "verse" }, ...withBr());
+      if (i === 0) return h("p", { class: "salutation" }, b);
+      if (/^P\.S\./.test(b)) return h("p", { class: "ps" }, b);
+      if (/^Dein( |\.)/.test(b) || /^Frohe Weihnachten/.test(b) || /^Bis (zum|dahin)/.test(b)) return h("p", { class: "closing" }, b);
+      return h("p", {}, b);
+    });
+  }
+  const lines = t.split("\n").map((l) => l.trim()).filter((l) => l.length);
   const out = []; let i = 0;
   while (i < lines.length) {
     let j = i;
@@ -322,10 +336,42 @@ async function enablePush(api) {
   return true;
 }
 
+// ===== Ergänzungen m4: Töne (selbst erzeugt, Web Audio) =====
+const Sound = (() => {
+  let ctx = null;
+  const on = () => { try { return localStorage.getItem("advent27-sound") === "1"; } catch { return false; } };
+  const ac = () => { if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; ctx = new C(); } if (ctx.state === "suspended") ctx.resume(); return ctx; };
+  function tone(freq, start, dur, gain = 0.08, type = "sine") {
+    const c = ac(); if (!c) return;
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(0, c.currentTime + start);
+    g.gain.linearRampToValueAtTime(gain, c.currentTime + start + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + start + dur);
+    o.connect(g).connect(c.destination); o.start(c.currentTime + start); o.stop(c.currentTime + start + dur + 0.05);
+  }
+  const play = {
+    bell() { [[1318, 0.09], [1976, 0.045], [2637, 0.025]].forEach(([f, gn]) => tone(f, 0, 1.6, gn)); tone(1568, 0.12, 1.3, 0.05); },
+    rustle() {
+      const c = ac(); if (!c) return;
+      const len = Math.floor(c.sampleRate * 0.45), buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2) * (0.6 + 0.4 * Math.sin(i / 900));
+      const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+      src.buffer = buf; f.type = "bandpass"; f.frequency.value = 2600; f.Q.value = 0.7; g.gain.value = 0.12;
+      src.connect(f).connect(g).connect(c.destination); src.start();
+    },
+    sparkle() { for (let i = 0; i < 6; i++) tone(2200 + Math.random() * 1600, i * 0.07, 0.35, 0.035); },
+    chord() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * 0.09, 1.8, 0.06, "triangle")); },
+  };
+  return { enabled: on, set(v) { try { localStorage.setItem("advent27-sound", v ? "1" : "0"); } catch {} if (v) ac(); }, play(name) { if (on()) try { play[name](); } catch {} } };
+})();
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return s; };
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m3-3";
+const APP_VERSION = "m4-1";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -350,7 +396,7 @@ const save = () => V.save(S);
 const appUrl = () => new URL("../", location.href).href;
 function ensureState() {
   S.vouchers = S.vouchers || {}; S.unlocked = S.unlocked || {}; S.absent = S.absent || null; S.absentUsed = S.absentUsed || {};
-  S.hidden = S.hidden || {}; S.contentImportedAt = S.contentImportedAt || 0; S.contentBuiltAt = S.contentBuiltAt || 0;
+  S.hidden = S.hidden || {}; S.images = S.images || {}; S.contentImportedAt = S.contentImportedAt || 0; S.contentBuiltAt = S.contentBuiltAt || 0;
 }
 
 function toast(text, ms = 3200) { const t = h("div", { class: "toast", role: "status" }, text); document.body.append(t); setTimeout(() => t.remove(), ms); }
@@ -568,7 +614,7 @@ function viewDays() {
     const open = Object.values(S.offers).some((o) => o.day === d && o.status === "open");
     const next = [1, 2, 3].find((l) => !S.unlocked[d + "-" + l]);
     wrap.append(h("div", { class: "card" },
-      h("div", { class: "row" }, h("strong", { class: "gold" }, String(d)), h("span", {}, c ? c.title : "– kein Inhalt –"),
+      h("div", { class: "row" }, S.images[d] ? h("img", { src: "data:image/jpeg;base64," + b64std(S.images[d].full), alt: "", style: "width:44px;height:44px;border-radius:8px;object-fit:cover" }) : "", h("strong", { class: "gold" }, String(d)), h("span", {}, c ? c.title : "– kein Inhalt –"),
         S.found[d] ? h("span", { class: "pill ok" }, "gefunden") : "", tips ? h("span", { class: "pill" }, tips + "/3 Tipps") : "",
         open ? h("span", { class: "pill wait" }, "Angebot offen") : "", S.hidden[d] ? h("span", { class: "pill" }, "versteckt") : ""),
       c ? h("dl", { class: "kv", style: "margin-top:.5rem" }, h("dt", {}, "Versteck"), h("dd", {}, c.hiding || "–"), h("dt", {}, "Wort"), h("dd", {}, c.solution || "–")) : "",
@@ -693,14 +739,15 @@ function stopPairPoll() { if (pairTimer) { clearTimeout(pairTimer); pairTimer = 
 
 // ---------- Inhalte ----------
 function viewContent() {
-  const file = h("input", { type: "file", accept: ".json,application/json" });
+  const file = h("input", { type: "file", multiple: true, accept: ".md,.markdown,.txt,.json,.jpg,.jpeg,.png,.webp,text/markdown,application/json,image/*" });
   const days = S.content ? Object.keys(S.content.days).length : 0;
+  const imgs = Object.keys(S.images || {}).length;
   return h("div", { class: "stack" },
     h("div", { class: "card stack" },
       h("h3", {}, "1 · Inhalte importieren"),
-      h("p", { class: "small muted" }, "Deine private Inhaltsdatei (JSON, Klartext). Sie bleibt nur hier im Editor, verschlüsselt mit deiner PIN. Nie ins Repo legen."),
+      h("p", { class: "small muted" }, "Alle tag-*.md und Bilder (01.jpg … 24.jpg) aus dem privaten Inhalte-Repo auf einmal auswählen. Nur Bilder auswählen geht auch. Alles bleibt hier im Editor, verschlüsselt mit deiner PIN."),
       file, h("button", { onclick: () => importContent(file) }, "Importieren"),
-      days ? h("p", { class: "small" }, h("span", { class: "pill ok" }, days + " Tage"), " importiert") : ""),
+      days ? h("p", { class: "small" }, h("span", { class: "pill ok" }, days + " Tage"), " ", imgs ? h("span", { class: "pill ok" }, imgs + " Bilder") : h("span", { class: "pill" }, "keine Bilder"), " importiert") : ""),
     h("div", { class: "card stack" },
       h("h3", {}, "2 · content.enc erstellen"),
       h("p", { class: "small muted" }, "Verschlüsselte Datei für das Repo (neben index.html). Enthält keine Verstecke und keinen Klartext."),
@@ -729,30 +776,83 @@ function validateContent(j) {
   return out;
 }
 
+function parseDayMd(text, name) {
+  const t = String(text).replace(/\r\n?/g, "\n").replace(/^﻿/, "");
+  const m = t.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!m) throw new Error(name + ": Kopf zwischen --- fehlt");
+  const f = {};
+  for (const line of m[1].split("\n")) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const i = line.indexOf(":"); if (i < 1) throw new Error(name + ": Zeile ohne „name: wert“: " + line.slice(0, 40));
+    f[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+  }
+  const day = Number(f.tag);
+  const letter = m[2].trim().replace(/\n{3,}/g, "\n\n");
+  return { day, title: f.titel, hiding: f.versteck, letter, solution: f.loesung,
+    tips: [f.tipp1, f.tipp2, f.tipp3], offers: { tip2: f.angebot2, tip3: [f.angebot3a, f.angebot3b, f.angebot3c] } };
+}
+
+const IMG_RE = /(?:^|\D)(\d{1,2})\.(jpe?g|png|webp)$/i; // 01.jpg, tag-01.jpg, Tag 1.png
+async function processImage(file) {
+  const bmp = await createImageBitmap(file);
+  const side = Math.min(bmp.width, bmp.height), sx = (bmp.width - side) / 2, sy = (bmp.height - side) / 2;
+  const big = document.createElement("canvas"); big.width = big.height = 768;
+  big.getContext("2d").drawImage(bmp, sx, sy, side, side, 0, 0, 768, 768);
+  const blob = await new Promise((r) => big.toBlob(r, "image/jpeg", 0.82));
+  const full = b64u(new Uint8Array(await blob.arrayBuffer()));
+  const tiny = document.createElement("canvas"); tiny.width = tiny.height = 8;
+  tiny.getContext("2d").drawImage(bmp, sx, sy, side, side, 0, 0, 8, 8);
+  return { full, thumb: tiny.toDataURL("image/png") };
+}
+
 async function importContent(file) {
-  const f = file.files && file.files[0]; if (!f) return toast("Bitte eine Datei auswählen.");
+  const files = [...(file.files || [])]; if (!files.length) return toast("Bitte Dateien auswählen.");
   try {
-    const days = validateContent(JSON.parse(await f.text()));
-    S.content = { year: CONFIG.year, days };
-    for (const d of Object.keys(days)) {
-      if (!S.ck.day[d]) S.ck.day[d] = b64u(rand(32));
-      if (!S.salts[d]) S.salts[d] = b64u(rand(16));
-      for (const l of [1, 2, 3]) if (!S.ck.tip[d + "-" + l]) S.ck.tip[d + "-" + l] = b64u(rand(32));
+    const json = files.find((f) => /\.json$/i.test(f.name));
+    const mds = files.filter((f) => /\.(md|markdown|txt)$/i.test(f.name) && !/^readme/i.test(f.name) && !/liesmich/i.test(f.name));
+    const pics = files.filter((f) => IMG_RE.test(f.name.split("/").pop()));
+    let days = null;
+    if (json) days = validateContent(JSON.parse(await json.text()));
+    else if (mds.length) {
+      const list = [];
+      for (const f of mds) list.push(parseDayMd(await f.text(), f.name));
+      days = validateContent({ days: list });
+    }
+    if (!days && !pics.length) throw new Error("keine passenden Dateien (tag-*.md, 01.jpg …)");
+    if (!days && !S.content) throw new Error("zuerst die Tagesdateien importieren");
+    if (days) {
+      S.content = { year: CONFIG.year, days };
+      for (const d of Object.keys(days)) {
+        if (!S.ck.day[d]) S.ck.day[d] = b64u(rand(32));
+        if (!S.salts[d]) S.salts[d] = b64u(rand(16));
+        for (const l of [1, 2, 3]) if (!S.ck.tip[d + "-" + l]) S.ck.tip[d + "-" + l] = b64u(rand(32));
+      }
+    }
+    S.images = S.images || {};
+    for (const f of pics) {
+      const d = Number(f.name.split("/").pop().match(IMG_RE)[1]);
+      if (d >= 1 && d <= 24) S.images[d] = await processImage(f);
     }
     S.daykeysFor = null; S.contentImportedAt = Date.now(); await save();
-    toast(Object.keys(days).length + " Tage importiert ✨");
-    if (S.her) await uploadDaykeys(true);
+    toast((days ? Object.keys(days).length + " Tage" : "") + (days && pics.length ? " und " : "") + (pics.length ? pics.length + " Bilder" : "") + " importiert ✨", 4000);
+    if (days && S.her) await uploadDaykeys(true);
     render();
-  } catch (e) { toast("Import fehlgeschlagen: " + e.message, 6000); }
+  } catch (e) { toast("Import fehlgeschlagen: " + e.message, 7000); }
 }
 
 async function buildContent() {
   const out = { v: 1, env: CONFIG.env, year: CONFIG.year, generated: new Date().toISOString(), days: {} };
   for (const [d, c] of Object.entries(S.content.days)) {
     const solution = { salt: S.salts[d], hash: await solutionHash(S.salts[d], c.solution) };
+    const letter = CONFIG.env === "test" && /\n\s*\n/.test(c.letter)
+      ? c.letter + "\n\n— TEST —\nVersteck: " + (c.hiding || "–") + "\nLösungswort: " + c.solution
+      : c.letter;
+    const img = S.images && S.images[d];
     out.days[d] = {
       kid: await kidOf(S.ck.day[d]),
-      blob: await aesSeal(unb64u(S.ck.day[d]), { day: Number(d), title: c.title, letter: c.letter, solution, offers: c.offers }),
+      thumb: img ? img.thumb : null,
+      img: img ? await aesSeal(unb64u(S.ck.day[d]), img.full) : null,
+      blob: await aesSeal(unb64u(S.ck.day[d]), { day: Number(d), title: c.title, letter, solution, offers: c.offers }),
       tips: await Promise.all([1, 2, 3].map((l) => aesSeal(unb64u(S.ck.tip[d + "-" + l]), c.tips[l - 1]))),
     };
   }

@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Advent 2027">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://kalender27-worker-test.solitary-bird-2ffc.workers.dev; manifest-src 'self'; worker-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://kalender27-worker-test.solitary-bird-2ffc.workers.dev; manifest-src 'self'; worker-src 'self'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
@@ -120,6 +120,32 @@ label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
 .opt.sel { border-color: var(--gold); background: #c9a45c14; }
 .code { font-family: ui-monospace, monospace; font-size: .8rem; word-break: break-all; background: var(--surface2); padding: .6rem; border-radius: 8px; }
 .steps { padding-left: 1.2rem; } .steps li { margin: .4rem 0; }
+/* ---- m4: Bilder, Animationen ---- */
+.door.img { background-size: cover; background-position: center; color: var(--glow); overflow: hidden; perspective: 600px; }
+.door.img.pix { image-rendering: pixelated; }
+.door.img.locked { opacity: 1; box-shadow: inset 0 0 0 999px rgba(14, 20, 36, .62); color: #cfd4de; }
+.door.img.ready { box-shadow: inset 0 0 0 999px rgba(14, 20, 36, .22); }
+.door.img.seen { font-size: .95rem; align-items: flex-start; justify-content: flex-start; padding: 5px 8px; text-shadow: 0 1px 3px #000c; }
+.door.img.today { box-shadow: 0 0 0 1px var(--glow), 0 0 18px #e8c98a40, inset 0 0 0 999px rgba(14, 20, 36, .22); }
+.door .num { text-shadow: 0 1px 4px #000d; position: relative; z-index: 2; }
+.leaf { position: absolute; inset: 0; background-size: cover; background-position: center; image-rendering: pixelated; transform-origin: left center;
+  border-radius: 12px; z-index: 3; animation: leaf .75s cubic-bezier(.4, .1, .3, 1) forwards; box-shadow: inset 0 0 0 999px rgba(14, 20, 36, .22); }
+@keyframes leaf { to { transform: rotateY(-105deg); opacity: .2; } }
+.door.glowing { animation: doorglow .75s ease-out; }
+@keyframes doorglow { 0% { box-shadow: 0 0 0 0 #e8c98a00; } 50% { box-shadow: 0 0 26px 6px #e8c98a88; } 100% { box-shadow: 0 0 0 0 #e8c98a00; } }
+.dayimg { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); margin: .4rem 0 .6rem; aspect-ratio: 1 / 1; background: var(--surface); }
+.dayimg img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.unfold { animation: unfold .9s cubic-bezier(.2, .7, .2, 1) both; transform-origin: top center; }
+@keyframes unfold { from { opacity: 0; transform: perspective(900px) rotateX(-12deg) scaleY(.92); clip-path: inset(0 0 70% 0 round 14px); }
+  to { opacity: 1; transform: none; clip-path: inset(0 0 0 0 round 14px); } }
+.letter .test { font: .85rem/1.5 var(--sans); color: var(--muted); border-top: 1px dashed var(--line); padding-top: .8rem; margin-top: 1.2rem; }
+.tip.sparkle { animation: sparkle 1.2s ease-out; }
+@keyframes sparkle { 0% { background: #e8c98a00; } 25% { background: #e8c98a26; } 100% { background: #e8c98a00; } }
+.burst { position: fixed; left: 50%; top: 45%; width: 0; height: 0; z-index: 70; pointer-events: none; }
+.burst i { position: absolute; left: 0; top: 0; color: var(--glow); font-style: normal; font-size: 18px; animation: burst 1.1s ease-out forwards; }
+@keyframes burst { from { transform: translate(-50%, -50%) scale(.4); opacity: 1; } to { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .leaf { animation: fadeout .4s forwards; } .unfold { animation: fadein .4s both; } .burst { display: none; }
+  @keyframes fadeout { to { opacity: 0; } } @keyframes fadein { from { opacity: 0; } to { opacity: 1; } } }
 .topbtns { display: flex; gap: .5rem; }
 .voucher { border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; background: linear-gradient(135deg, #1d2846, #18213a); }
 .voucher + .voucher { margin-top: .8rem; }
@@ -305,7 +331,21 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 function renderLetter(text) {
-  const lines = String(text).replace(/\r/g, "").split("\n").map((l) => l.trim()).filter((l) => l.length);
+  const t = String(text).replace(/\r/g, "");
+  if (/\n\s*\n/.test(t)) { // Block-Format (Tagesdateien): Leerzeile = Absatz, Zeilen ohne Leerzeile = Vers
+    const blocks = t.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+    return blocks.map((b, i) => {
+      const lines = b.split("\n").map((l) => l.trim()).filter(Boolean);
+      const withBr = () => lines.flatMap((l, k) => (k ? [h("br"), l] : [l]));
+      if (/^— TEST —/.test(b)) return h("p", { class: "test" }, ...withBr());
+      if (lines.length > 1) return h("p", { class: "verse" }, ...withBr());
+      if (i === 0) return h("p", { class: "salutation" }, b);
+      if (/^P\.S\./.test(b)) return h("p", { class: "ps" }, b);
+      if (/^Dein( |\.)/.test(b) || /^Frohe Weihnachten/.test(b) || /^Bis (zum|dahin)/.test(b)) return h("p", { class: "closing" }, b);
+      return h("p", {}, b);
+    });
+  }
+  const lines = t.split("\n").map((l) => l.trim()).filter((l) => l.length);
   const out = []; let i = 0;
   while (i < lines.length) {
     let j = i;
@@ -347,10 +387,42 @@ async function enablePush(api) {
   return true;
 }
 
+// ===== Ergänzungen m4: Töne (selbst erzeugt, Web Audio) =====
+const Sound = (() => {
+  let ctx = null;
+  const on = () => { try { return localStorage.getItem("advent27-sound") === "1"; } catch { return false; } };
+  const ac = () => { if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; ctx = new C(); } if (ctx.state === "suspended") ctx.resume(); return ctx; };
+  function tone(freq, start, dur, gain = 0.08, type = "sine") {
+    const c = ac(); if (!c) return;
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(0, c.currentTime + start);
+    g.gain.linearRampToValueAtTime(gain, c.currentTime + start + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + start + dur);
+    o.connect(g).connect(c.destination); o.start(c.currentTime + start); o.stop(c.currentTime + start + dur + 0.05);
+  }
+  const play = {
+    bell() { [[1318, 0.09], [1976, 0.045], [2637, 0.025]].forEach(([f, gn]) => tone(f, 0, 1.6, gn)); tone(1568, 0.12, 1.3, 0.05); },
+    rustle() {
+      const c = ac(); if (!c) return;
+      const len = Math.floor(c.sampleRate * 0.45), buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2) * (0.6 + 0.4 * Math.sin(i / 900));
+      const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+      src.buffer = buf; f.type = "bandpass"; f.frequency.value = 2600; f.Q.value = 0.7; g.gain.value = 0.12;
+      src.connect(f).connect(g).connect(c.destination); src.start();
+    },
+    sparkle() { for (let i = 0; i < 6; i++) tone(2200 + Math.random() * 1600, i * 0.07, 0.35, 0.035); },
+    chord() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * 0.09, 1.8, 0.06, "triangle")); },
+  };
+  return { enabled: on, set(v) { try { localStorage.setItem("advent27-sound", v ? "1" : "0"); } catch {} if (v) ac(); }, play(name) { if (on()) try { play[name](); } catch {} } };
+})();
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return s; };
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m3-3";
+const APP_VERSION = "m4-1";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
   "z. B. ein Kuss, ein Kompliment, ein Lächeln …",
@@ -362,7 +434,7 @@ const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
 // ======================= Zustand =======================
 const V = vault("advent27-app-" + CONFIG.env);
 let S = null, K = null, CONTENT = null, contentError = null;
-const dec = { days: {}, tips: {} };
+const dec = { days: {}, tips: {}, imgs: {} };
 let current = { view: "boot" };
 let hiddenAt = 0, pollTimer = null, syncing = false;
 const simNow = () => {
@@ -380,6 +452,7 @@ function absentActive() {
   const d = localDate(nowEff()); return d >= S.absent.from && d <= S.absent.to;
 }
 function ensureState() {
+  S.opened = S.opened || {}; S.tipSeen = S.tipSeen || {};
   S.absentUsed = S.absentUsed || {}; S.grantNotes = S.grantNotes || {}; S.vouchers = S.vouchers || []; S.absent = S.absent || null;
 }
 const root = () => document.getElementById("app");
@@ -484,7 +557,7 @@ async function doPair(code, pin) {
     const r = await api("POST", "/pair/join", { tokenHash, encPub: keys.encPub, sigPub: keys.sigPub, mac });
     if ((await fingerprint(r.editor.encPub, r.editor.sigPub)) !== fp) throw new Error("Fingerabdruck passt nicht");
     S = { v: 1, env: CONFIG.env, deviceId: r.deviceId, keys, editor: r.editor, status: "pending", seq: 0, outbox: [], processed: {},
-          dayKeys: {}, tipKeys: {}, found: {}, offers: {}, vouchers: [], absent: null, absentUsed: {}, grantNotes: {} };
+          dayKeys: {}, tipKeys: {}, found: {}, offers: {}, vouchers: [], absent: null, absentUsed: {}, grantNotes: {}, opened: {}, tipSeen: {} };
     await V.create(pin, S);
     K = await importDeviceKeys(keys);
     history.replaceState(null, "", location.pathname);
@@ -584,9 +657,12 @@ function showCalendar() {
   for (let d = 1; d <= 24; d++) {
     const st = dayState(d);
     const cls = ["door", st === "locked" ? "locked" : "", d === today && st !== "locked" ? "today" : "", st === "found" ? "found" : "", openOffer(d) ? "pending" : ""].join(" ");
-    doors.push(h("button", { class: cls, "aria-label": "Türchen " + d, onclick: () => st === "locked"
-      ? toast(`Dieses Türchen öffnet sich am ${d}. Dezember.`)
-      : showDay(d) }, String(d)));
+    const thumb = CONTENT && CONTENT.days && CONTENT.days[d] && CONTENT.days[d].thumb;
+    const door = h("button", { class: cls + (thumb ? " img pix" : "") + (st !== "locked" && !S.opened[d] ? " ready" : "") + (S.opened[d] ? " seen" : ""),
+      "aria-label": "Türchen " + d, "data-day": d,
+      onclick: (e) => st === "locked" ? toast(`Dieses Türchen öffnet sich am ${d}. Dezember.`) : openDoor(d, e.currentTarget) }, h("span", { class: "num" }, String(d)));
+    if (thumb) door.style.backgroundImage = `url("${thumb}")`;
+    doors.push(door);
   }
   show(
     h("div", { class: "top" }, h("h1", {}, "Advent 2027"), h("div", { class: "topbtns" },
@@ -597,6 +673,46 @@ function showCalendar() {
     absentActive() && !readOnly() ? h("p", { class: "card small" }, "Dein Verehrer ist gerade unterwegs. Tipps gibt es in dieser Zeit sofort. ✨") : "",
     h("div", { class: "grid" }, ...doors),
   );
+  paintDoors();
+}
+
+// ---- Bilder der Türchen: gesperrt = stark verpixelt (öffentliche 8×8-Vorschau), verfügbar = leicht verpixelt, geöffnet = scharf
+async function dayImage(d) {
+  if (dec.imgs[d]) return dec.imgs[d];
+  const box = CONTENT && CONTENT.days && CONTENT.days[d] && CONTENT.days[d].img;
+  if (!box || !S.dayKeys[d]) return null;
+  const b64 = await aesOpen(unb64u(S.dayKeys[d]), box);
+  const url = URL.createObjectURL(new Blob([unb64u(b64)], { type: "image/jpeg" }));
+  const im = new Image(); im.src = url; await im.decode().catch(() => {});
+  const c = document.createElement("canvas"); c.width = c.height = 18;
+  c.getContext("2d").drawImage(im, 0, 0, 18, 18);
+  return (dec.imgs[d] = { full: url, light: c.toDataURL("image/png") });
+}
+async function paintDoors() {
+  for (let d = 1; d <= 24; d++) {
+    if (!S.dayKeys[d]) continue;
+    const el = document.querySelector(`.door[data-day="${d}"]`); if (!el) continue;
+    try {
+      const im = await dayImage(d); if (!im) continue;
+      el.classList.add("img");
+      if (S.opened[d]) { el.classList.remove("pix"); el.style.backgroundImage = `url("${im.full}")`; }
+      else { el.classList.add("pix"); el.style.backgroundImage = `url("${im.light}")`; }
+    } catch {}
+  }
+}
+
+async function openDoor(d, el) {
+  if (S.opened[d]) return showDay(d);
+  Sound.play("bell");
+  S.opened[d] = Date.now(); save();
+  const im = await dayImage(d).catch(() => null);
+  if (el && im && !reducedMotion()) {
+    const leaf = h("div", { class: "leaf" }); leaf.style.backgroundImage = `url("${im.light}")`;
+    el.style.backgroundImage = `url("${im.full}")`; el.classList.remove("pix");
+    el.append(leaf); el.classList.add("glowing");
+    await sleep(760);
+  } else if (el) { el.classList.add("glowing"); await sleep(reducedMotion() ? 150 : 500); }
+  showDay(d, true);
 }
 
 async function dayContent(d) {
@@ -613,7 +729,7 @@ async function tipText(d, l) {
   return dec.tips[k];
 }
 
-async function showDay(d) {
+async function showDay(d, firstOpen) {
   current = { view: "day", day: d };
   let c = null, why = "";
   try { c = await dayContent(d); } catch { c = null; }
@@ -628,7 +744,9 @@ async function showDay(d) {
     return showCalendar();
   }
 
-  const letter = h("article", { class: "letter" }, ...renderLetter(c.letter));
+  const letter = h("article", { class: "letter" + (firstOpen ? " unfold" : "") }, ...renderLetter(c.letter));
+  if (firstOpen) setTimeout(() => Sound.play("rustle"), 120);
+  const im = await dayImage(d).catch(() => null);
   const foundBox = h("div", { class: "card stack" });
   if (S.found[d]) {
     foundBox.append(h("h3", {}, "Gefunden ✨"), h("p", { class: "muted small" }, "Dieses Versteck hast du schon entdeckt."));
@@ -652,6 +770,7 @@ async function showDay(d) {
 
   show(
     h("button", { class: "back", onclick: showCalendar }, "Kalender"),
+    im ? h("div", { class: "dayimg" }, h("img", { src: im.full, alt: "" })) : "",
     h("h2", {}, c.title || ("Tag " + d)), h("p", { class: "muted small" }, d + ". Dezember"),
     letter, h("div", { style: "height:1rem" }), foundBox, h("div", { style: "height:1rem" }), tips,
   );
@@ -663,7 +782,11 @@ async function tipRow(d, l, c) {
   const row = h("div", { class: "tip" + (text ? " done" : "") }, h("div", { class: "n" }, String(l)));
   const body = h("div", { class: "body" });
   row.append(body);
-  if (text) { body.append(h("p", {}, text)); if (S.grantNotes[k]) body.append(h("p", { class: "small note" }, S.grantNotes[k])); return row; }
+  if (text) {
+    body.append(h("p", {}, text)); if (S.grantNotes[k]) body.append(h("p", { class: "small note" }, S.grantNotes[k]));
+    if (!S.tipSeen[k]) { S.tipSeen[k] = Date.now(); save(); row.classList.add("sparkle"); setTimeout(() => Sound.play("sparkle"), 200); }
+    return row;
+  }
   const prevOk = l === 1 || S.tipKeys[d + "-" + (l - 1)];
   if (S.found[d]) { body.append(h("p", { class: "muted small" }, "Nicht mehr nötig. Du warst schneller ✨")); return row; }
   if (!prevOk) { body.append(h("p", { class: "muted small" }, "Tipp " + l)); return row; }
@@ -776,6 +899,7 @@ async function markFound(d, via) {
   S.found[d] = { via, ts: Date.now() };
   await queue({ type: "found", day: d, via });
   toast(hadOpen ? "Du warst schneller als jeder Tipp! ✨" : "Gefunden! Wunderbar ✨");
+  starBurst(); Sound.play("chord");
   rerender();
 }
 
@@ -863,6 +987,19 @@ function rerender() {
   else if (current.view === "vouchers") showVouchers();
 }
 
+function starBurst() {
+  if (reducedMotion()) return;
+  const b = h("div", { class: "burst" });
+  for (let i = 0; i < 22; i++) {
+    const a = (Math.PI * 2 * i) / 22 + Math.random() * 0.3, r = 90 + Math.random() * 90;
+    const s = h("i", {}, Math.random() < 0.7 ? "✦" : "★");
+    s.style.setProperty("--dx", Math.cos(a) * r + "px"); s.style.setProperty("--dy", Math.sin(a) * r + "px");
+    s.style.animationDelay = Math.random() * 0.15 + "s"; s.style.fontSize = 10 + Math.random() * 14 + "px";
+    b.append(s);
+  }
+  document.body.append(b); setTimeout(() => b.remove(), 1500);
+}
+
 // ======================= Einstellungen =======================
 function showSettings() {
   const items = [
@@ -872,6 +1009,8 @@ function showSettings() {
       h("button", { class: "quiet", onclick: () => { close(); V.lock(); S = null; K = null; dec.days = {}; dec.tips = {}; showUnlock(); } }, "Sperren")),
   ];
   const pushBox = h("div", { class: "card stack", style: "margin-top:1rem" }, h("p", { class: "small muted" }, "Benachrichtigungen …"));
+  const soundBtn = h("button", { class: "ghost", onclick: () => { const v = !Sound.enabled(); Sound.set(v); soundBtn.textContent = v ? "Töne: an" : "Töne: aus"; if (v) Sound.play("bell"); } }, Sound.enabled() ? "Töne: an" : "Töne: aus");
+  items.push(h("div", { class: "card stack", style: "margin-top:1rem" }, h("strong", {}, "Töne"), h("p", { class: "small muted" }, "Leise Klänge beim Öffnen, Finden und bei neuen Tipps."), soundBtn));
   items.push(pushBox, h("div", { class: "row", style: "margin-top:1rem" }, h("button", { class: "quiet", onclick: () => { close(); changePin(); } }, "PIN ändern")));
   pushSupport().then((st) => {
     pushBox.replaceChildren(h("strong", {}, "Benachrichtigungen"));
