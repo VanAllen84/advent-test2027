@@ -422,7 +422,7 @@ const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); whi
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m4-6";
+const APP_VERSION = "m4-7";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
   "z. B. ein Kuss, ein Kompliment, ein Lächeln …",
@@ -642,12 +642,18 @@ async function loadContent() {
   } catch (e) { contentError = e.message; }
 }
 
+// TEST: Tage nach dem eingestellten Testdatum gelten als gesperrt, auch wenn der Schlüssel schon gespeichert ist (LIVE: unverändert)
+function hasDay(d) {
+  if (!S.dayKeys[d]) return false;
+  if (CONFIG.env === "test" && simNow() && simNow() < berlinMidnight(CONFIG.year, 11, Number(d))) return false;
+  return true;
+}
 function dayState(d) {
-  if (!S.dayKeys[d]) return "locked";
+  if (!hasDay(d)) return "locked";
   if (S.found[d]) return "found";
   return "open";
 }
-function latestDay() { let m = 0; for (const d of Object.keys(S.dayKeys)) m = Math.max(m, Number(d)); return m; }
+function latestDay() { let m = 0; for (const d of Object.keys(S.dayKeys)) if (hasDay(d)) m = Math.max(m, Number(d)); return m; }
 function openOffer(d) { return Object.values(S.offers).find((o) => o.day === d && (o.status === "open" || o.status === "counter")); }
 
 function showCalendar() {
@@ -680,7 +686,7 @@ function showCalendar() {
 async function dayImage(d) {
   if (dec.imgs[d]) return dec.imgs[d];
   const box = CONTENT && CONTENT.days && CONTENT.days[d] && CONTENT.days[d].img;
-  if (!box || !S.dayKeys[d]) return null;
+  if (!box || !hasDay(d)) return null;
   const b64 = await aesOpen(unb64u(S.dayKeys[d]), box);
   const url = URL.createObjectURL(new Blob([unb64u(b64)], { type: "image/jpeg" }));
   const im = new Image(); im.src = url; await im.decode().catch(() => {});
@@ -690,7 +696,7 @@ async function dayImage(d) {
 }
 async function paintDoors() {
   for (let d = 1; d <= 24; d++) {
-    if (!S.dayKeys[d]) continue;
+    if (!hasDay(d)) continue;
     const el = document.querySelector(`.door[data-day="${d}"]`); if (!el) continue;
     try {
       const im = await dayImage(d); if (!im) continue;
@@ -717,7 +723,7 @@ async function openDoor(d, el) {
 
 async function dayContent(d) {
   if (dec.days[d]) return dec.days[d];
-  if (!CONTENT || !CONTENT.days || !CONTENT.days[d] || !S.dayKeys[d]) return null;
+  if (!CONTENT || !CONTENT.days || !CONTENT.days[d] || !hasDay(d)) return null;
   dec.days[d] = await aesOpen(unb64u(S.dayKeys[d]), CONTENT.days[d].blob);
   return dec.days[d];
 }
