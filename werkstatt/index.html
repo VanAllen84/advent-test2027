@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Werkstatt">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://kalender27-worker-test.solitary-bird-2ffc.workers.dev https://api.github.com; manifest-src 'self'; worker-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data:; connect-src 'self' https://kalender27-worker-test.solitary-bird-2ffc.workers.dev https://api.github.com; manifest-src 'self'; worker-src 'self'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
@@ -88,6 +88,24 @@ label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
 .sheet-close { position: absolute; top: .7rem; right: .7rem; width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%;
   background: var(--surface2); border: 1px solid var(--line); color: var(--muted); font: 400 1.1rem/1 var(--sans); }
 .sheet > h3:first-of-type { padding-right: 3rem; }
+
+/* ---- m4-8: Bedienung ---- */
+html, body, button, input, a { touch-action: manipulation; }           /* kein Doppeltipp-Zoom */
+.pinscreen { min-height: calc(100vh - var(--safe-t) - var(--safe-b) - 24px); min-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 24px);
+  display: flex; align-items: center; justify-content: center; }
+.pincard { width: 100%; max-width: 360px; background: linear-gradient(#1c2642, #18213a); border: 1px solid var(--line); border-radius: 26px;
+  padding: 1.4rem 1rem 1.6rem; box-shadow: 0 18px 50px #0008, 0 0 0 1px #e8c98a14 inset; }
+.pincard h1 { margin-top: .2rem; }
+.keypad button { background: var(--surface2); -webkit-user-select: none; user-select: none; }
+.keypad button:active { background: var(--line); }
+.switchrow { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.switch { position: relative; width: 52px; height: 32px; min-height: 0; padding: 0; border-radius: 999px; background: var(--line); border: 1px solid var(--line); flex: none; transition: background .2s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #cfd4de; transition: transform .2s, background .2s; }
+.switch[aria-checked="true"] { background: var(--gold); border-color: var(--gold); }
+.switch[aria-checked="true"]::after { transform: translateX(20px); background: #fff; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: transparent; color: var(--muted); min-height: 40px; padding: .4rem .95rem; font-family: var(--serif); }
+.seg button[aria-pressed="true"] { background: var(--gold); color: var(--bg); }
 
 /* ---- Editor ---- */
 .tabs { display: flex; gap: .4rem; overflow-x: auto; margin: .2rem 0 1rem; padding-bottom: .2rem; }
@@ -340,7 +358,28 @@ async function enablePush(api) {
 const Sound = (() => {
   let ctx = null;
   const on = () => { try { return localStorage.getItem("advent27-sound") === "1"; } catch { return false; } };
-  const ac = () => { if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; ctx = new C(); } if (ctx.state === "suspended") ctx.resume(); return ctx; };
+  // iOS: Stummschalter übergehen (ab iOS 17 per audioSession, davor per stillem <audio>), nach Hintergrund wieder aufwecken
+  let silent = null;
+  const session = () => { try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {} };
+  const ac = () => {
+    if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; session(); ctx = new C(); }
+    if (ctx.state !== "running") { try { ctx.resume(); } catch {} }
+    return ctx;
+  };
+  const unlock = () => {
+    if (!on()) return;
+    session(); const c = ac(); if (!c) return;
+    if (!navigator.audioSession && silent && silent.paused) silent.play().catch(() => {});
+    if (!navigator.audioSession && !silent) {
+      try { silent = new Audio("data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQQAAACAgICA"); silent.setAttribute("playsinline", ""); silent.loop = true; silent.volume = 0.01; silent.play().catch(() => {}); } catch {}
+    }
+    try { const b = c.createBuffer(1, 1, 22050), s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(0); } catch {}
+  };
+  for (const ev of ["touchend", "click", "keydown"]) document.addEventListener(ev, unlock, { capture: true, passive: true });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && silent) { try { silent.pause(); } catch {} }
+    if (document.visibilityState === "visible" && ctx && ctx.state !== "running") { try { ctx.resume(); } catch {} }
+  });
   function tone(freq, start, dur, gain = 0.08, type = "sine") {
     const c = ac(); if (!c) return;
     const o = c.createOscillator(), g = c.createGain();
@@ -363,7 +402,7 @@ const Sound = (() => {
     sparkle() { for (let i = 0; i < 6; i++) tone(2200 + Math.random() * 1600, i * 0.07, 0.35, 0.035); },
     chord() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * 0.09, 1.8, 0.06, "triangle")); },
   };
-  return { enabled: on, set(v) { try { localStorage.setItem("advent27-sound", v ? "1" : "0"); } catch {} if (v) ac(); }, play(name) { if (on()) try { play[name](); } catch {} } };
+  return { enabled: on, set(v) { try { localStorage.setItem("advent27-sound", v ? "1" : "0"); } catch {} if (v) unlock(); else if (silent) { try { silent.pause(); } catch {} silent = null; } }, play(name) { if (on()) try { play[name](); } catch {} } };
 })();
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return s; };
@@ -371,7 +410,7 @@ const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); whi
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m4-7";
+const APP_VERSION = "m4-8";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -451,7 +490,7 @@ function pinPad(title, subtitle, onDone, extra) {
     pin += k; paint();
     if (pin.length === 4) { const p = pin; setTimeout(async () => { if (await onDone(p, msg)) { pin = ""; paint(); } }, 120); }
   } }, k));
-  show(h("h1", { class: "center" }, title), msg, dots, h("div", { class: "keypad" }, ...keys), extra || "");
+  show(h("div", { class: "pinscreen" }, h("div", { class: "pincard" }, h("h1", { class: "center" }, title), msg, dots, h("div", { class: "keypad" }, ...keys), extra || "")));
 }
 function choosePin(next) {
   pinPad("PIN festlegen", "4 Ziffern. Schützen den Editor auf diesem Gerät.", (p1) => {
