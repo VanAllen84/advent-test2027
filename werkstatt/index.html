@@ -371,7 +371,7 @@ const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); whi
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m4-5";
+const APP_VERSION = "m4-6";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -815,7 +815,7 @@ function loadImg(url) {
 }
 async function processImage(file) {
   const u8 = new Uint8Array(await file.arrayBuffer());
-  if (!u8.length) throw new Error("leere Datei");
+  if (u8.length < 16) throw new Error("Datei ist leer (" + u8.length + " Bytes) – im Repo neu hochladen");
   const head = new TextDecoder().decode(u8.slice(0, 120));
   if (/git-lfs/.test(head)) throw new Error("liegt in Git LFS (nur Verweis, kein Bild)");
   if (/^\s*[<{]/.test(head)) throw new Error("kein Bild (Text/HTML statt Bilddaten)");
@@ -875,7 +875,7 @@ async function importContent(file) {
       catch (e) { failed.push(f.name.split("/").pop() + ": " + e.message); }
     }
     S.daykeysFor = null; S.contentImportedAt = Date.now(); await save();
-    toast((days ? Object.keys(days).length + " Tage" : "") + (days && okPics ? " und " : "") + (okPics ? okPics + " Bilder" : "") + " importiert ✨", 4000);
+    toast((days ? Object.keys(days).length + " Tage" : "") + (days && okPics ? " und " : "") + (okPics ? okPics + (okPics === 1 ? " Bild" : " Bilder") : "") + " importiert ✨", 4000);
     let closeF; if (failed.length) closeF = sheet(h("h3", {}, failed.length + (failed.length === 1 ? " Bild" : " Bilder") + " nicht übernommen"),
       h("p", { class: "small muted" }, "Alles andere ist importiert. Diese Dateien bitte prüfen (am besten als JPG speichern) und erneut laden:"),
       h("ul", { class: "small" }, ...failed.map((x) => h("li", {}, x))),
@@ -929,9 +929,12 @@ async function loadFromRepo(btn) {
     const files = []; let n = 0; const all = [...mds, ...pics];
     for (const f of all) {
       if (btn) btn.textContent = `Lade ${++n}/${all.length} …`;
-      const blob = await gh(base + "/" + f.path.split("/").map(encodeURIComponent).join("/"), true);
-      const type = /\.md$/i.test(f.name) ? "text/markdown" : /\.png$/i.test(f.name) ? "image/png" : /\.webp$/i.test(f.name) ? "image/webp" : "image/jpeg";
-      files.push(new File([blob], f.name, { type }));
+      // Git-Blob-API: liefert JSON mit Base64 – unabhängig von Weiterleitungen und Größe (bis 100 MB)
+      const g = await gh(`/repos/${S.gh.owner}/${S.gh.repo}/git/blobs/${f.sha}`);
+      const bytes = g.encoding === "base64" ? unb64u(String(g.content).replace(/\s+/g, "").replace(/=+$/, "")) : new TextEncoder().encode(g.content || "");
+      if (typeof g.size === "number" && g.size !== bytes.length) throw new Error(f.name + ": unvollständig geladen (" + bytes.length + " von " + g.size + " Bytes)");
+      const type = /\.md$/i.test(f.name) ? "text/markdown" : "application/octet-stream";
+      files.push(new File([bytes], f.name, { type }));
     }
     const ok = await importContent({ files });
     if (ok) { S.gh.loadedAt = Date.now(); await save(); render(); }
