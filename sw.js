@@ -1,6 +1,6 @@
 // Advent 2027 · Service Worker (ihre App)
 // VERSION bei jeder Änderung hochzählen!
-const VERSION = "m4-8";
+const VERSION = "m5-1";
 const PREFIX = "advent27-app-" + new URL(self.registration.scope).pathname + "|"; // je Repo getrennt (TEST und LIVE teilen sich die Herkunft)
 const CACHE = PREFIX + VERSION;
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
@@ -21,7 +21,7 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || url.origin !== self.location.origin) return;  // Worker-API nie cachen
   const scope = new URL(self.registration.scope);
   if (!url.pathname.startsWith(scope.pathname) || url.pathname.startsWith(scope.pathname + "werkstatt/")) return;
-  if (url.pathname.endsWith("/content.enc")) {             // Inhalte: Netz zuerst, sonst Cache
+  if (/\/(content|portrait)\.enc$/.test(url.pathname)) {  // Inhalte und Puzzle-Bild: Netz zuerst, sonst Cache
     e.respondWith(fetch(e.request).then((r) => { if (r.ok) { const c = r.clone(); caches.open(CACHE).then((x) => x.put(e.request, c)); } return r; })
       .catch(() => caches.match(e.request)));
     return;

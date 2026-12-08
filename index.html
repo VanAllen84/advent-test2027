@@ -194,6 +194,42 @@ html[data-fs="1"] .letter { font-size: 1.2rem; } html[data-fs="2"] .letter { fon
 .voucher .quote { font-family: var(--serif); font-size: 1.1rem; margin: .4rem 0 .6rem; }
 .voucher.done { opacity: .6; }
 .note { border-left: 2px solid var(--gold); padding-left: .7rem; color: #d9d2c4; font-style: italic; }
+/* ---- m5: Sperrbildschirm-Winternacht ---- */
+.night { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+  background: radial-gradient(120% 70% at 50% 110%, #2a2440 0%, #141b31 45%, #0a0f1e 100%); }
+.night .stars { position: absolute; inset: 0; }
+.night .stars i { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: #fff; animation: twinkle 4s ease-in-out infinite; }
+@keyframes twinkle { 0%, 100% { opacity: .25; } 50% { opacity: .9; } }
+.night svg { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: min(560px, 140vw); height: auto; opacity: .9; }
+.night .glow { animation: flicker 3.2s ease-in-out infinite; transform-origin: center; }
+@keyframes flicker { 0%, 100% { opacity: .85; } 45% { opacity: 1; } 60% { opacity: .75; } }
+body.locked #snow i { opacity: .45; }
+.countdown { text-align: center; font: 500 1.02rem var(--serif); color: var(--glow); margin: 0 0 .9rem; letter-spacing: .02em; text-shadow: 0 1px 8px #000a; }
+.pinscreen { flex-direction: column; position: relative; z-index: 2; }
+body.locked .snow { z-index: 1; }
+body.locked .pincard { background: linear-gradient(rgba(28, 38, 66, .72), rgba(24, 33, 58, .78)); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+@media (prefers-reduced-motion: reduce) { .night .stars i, .night .glow { animation: none; } }
+/* ---- m5: Vorschlag, Sterne, Puzzle, Assistent ---- */
+.suggest { border: 1px solid var(--gold); border-radius: 14px; padding: 1rem; background: #c9a45c12; font-family: var(--serif); font-size: 1.08rem; min-height: 4.2rem; }
+.suggest.pop { animation: pop .45s ease-out; }
+@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
+.magic { background: linear-gradient(90deg, #c9a45c, #e8c98a, #c9a45c); background-size: 200% 100%; animation: shimmer 2.4s linear infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+.puzzle { display: grid; grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(6, 1fr); gap: 2px; aspect-ratio: 2 / 3; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--line); }
+.puzzle div { position: relative; background: linear-gradient(135deg, #1c2642, #141b31); display: flex; align-items: center; justify-content: center; color: #ffffff30; font: 600 .9rem var(--serif); }
+.puzzle div { overflow: hidden; min-height: 0; }
+.puzzle img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.puzzle img.new { animation: pop 1s ease-out; }
+.puzzle.whole { display: block; }
+.puzzle.whole { position: relative; } .puzzle.whole img { position: absolute; }
+.starcount { font: 600 1.6rem var(--serif); color: var(--glow); }
+.wish { border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1rem; background: linear-gradient(135deg, #1d2846, #18213a); }
+.wish + .wish { margin-top: .7rem; }
+.wizard { min-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 24px); display: flex; flex-direction: column; justify-content: center; }
+.wizard .dots { display: flex; gap: 6px; justify-content: center; margin-bottom: 1.2rem; }
+.wizard .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); } .wizard .dots i.on { background: var(--gold); }
+.wizard .card { animation: pop .4s ease-out; }
+.sample { font-family: var(--serif); line-height: 1.7; } html[data-fs="1"] .sample { font-size: 1.2rem; } html[data-fs="2"] .sample { font-size: 1.34rem; }
 </style>
 </head>
 <body>
@@ -482,11 +518,32 @@ const Sound = (() => {
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return s; };
 
+// ===== m5: Bytes verschlüsseln (Druckbild), Stufen, Puzzle-Schlüssel =====
+async function aesSealBytes(rawKey, bytes) {
+  const iv = rand(12); const k = await aesKeyFromRaw(rawKey, ["encrypt"]);
+  return { iv: b64u(iv), ct: b64u(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, bytes)) };
+}
+async function aesOpenBytes(rawKey, box) {
+  const k = await aesKeyFromRaw(rawKey, ["decrypt"]);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64u(box.iv) }, k, unb64u(box.ct)));
+}
+const LEVEL_START = { 1: 1, 2: 7, 3: 13, 4: 19 };
+const levelOf = (d) => (d <= 6 ? 1 : d <= 12 ? 2 : d <= 18 ? 3 : 4);
+const tileKey = (word, saltB64) => deriveKey("tile|" + normalizeWord(word), unb64u(saltB64), 60000);
+const allKey = (words, saltB64) => deriveKey("all|" + words.map(normalizeWord).join("|"), unb64u(saltB64), 60000);
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m4-8";
+const APP_VERSION = "m5-1";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
+const WISH_EX = [ // ✎ Beispiele für Wünsche, von zart (Woche 1) bis mutig (Woche 4)
+  "Frühstück ans Bett am Sonntag",
+  "Du bringst heute die Kinder ins Bett, und ich nehme ein Bad.",
+  "20 Minuten Massage, nur für mich.",
+  "Du verwöhnst mich mit dem Mund, ohne etwas zurück zu wollen.",
+  "Du nimmst mich heute Abend genau so, wie ich es dir sage.",
+];
 const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
   "z. B. ein Kuss, ein Kompliment, ein Lächeln …",
   "z. B. eine Umarmung, die etwas länger dauert …",
@@ -497,7 +554,7 @@ const PLACEHOLDERS = [ // ✎ wechselnde Platzhalter für Tipp 1
 // ======================= Zustand =======================
 const V = vault("advent27-app-" + CONFIG.env);
 let S = null, K = null, CONTENT = null, contentError = null;
-const dec = { days: {}, tips: {}, imgs: {} };
+const dec = { days: {}, tips: {}, imgs: {}, cat: {} };
 let current = { view: "boot" };
 let hiddenAt = 0, pollTimer = null, syncing = false;
 const simNow = () => {
@@ -516,6 +573,7 @@ function absentActive() {
 }
 function ensureState() {
   S.opened = S.opened || {}; S.tipSeen = S.tipSeen || {};
+  S.words = S.words || {}; S.tiles = S.tiles || {}; S.wishes = S.wishes || []; S.tilesNew = S.tilesNew || {};
   S.absentUsed = S.absentUsed || {}; S.grantNotes = S.grantNotes || {}; S.vouchers = S.vouchers || []; S.absent = S.absent || null;
 }
 const root = () => document.getElementById("app");
@@ -558,7 +616,7 @@ window.addEventListener("online", () => { setOffline(false); if (S && S.status =
 (() => {
   let y0 = null, dy = 0, busy = false; const ind = h("div", { class: "ptr", "aria-hidden": "true" }, "↻");
   if (document.body) document.body.append(ind); else document.addEventListener("DOMContentLoaded", () => document.body.append(ind));
-  const ok = () => S && S.status === "active" && ["calendar", "day", "vouchers"].includes(current.view) && !document.querySelector(".sheet-bg");
+  const ok = () => S && S.status === "active" && ["calendar", "day", "vouchers", "stars"].includes(current.view) && !document.querySelector(".sheet-bg");
   document.addEventListener("touchstart", (e) => { y0 = !busy && ok() && window.scrollY <= 0 && e.touches.length === 1 ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
   document.addEventListener("touchmove", (e) => {
     if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0);
@@ -633,7 +691,40 @@ function pinPad(title, subtitle, onDone, extra) {
   const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "⌫"].map((k) =>
     h("button", { class: k === "" ? "blank" : "", "aria-label": k === "⌫" ? "löschen" : k, onclick: () => { if (k === "⌫") { pin = pin.slice(0, -1); paint(); } else if (k) press(k); } }, k));
   current = { view: "pin" };
-  show(h("div", { class: "pinscreen" }, h("div", { class: "pincard" }, h("h1", { class: "center" }, title), msg, dots, h("div", { class: "keypad" }, ...keys), extra || "")));
+  const cd = countdownText();
+  show(nightScene(), h("div", { class: "pinscreen" }, cd ? h("p", { class: "countdown" }, cd) : "", h("div", { class: "pincard" }, h("h1", { class: "center" }, title), msg, dots, h("div", { class: "keypad" }, ...keys), extra || "")));
+  document.body.classList.add("locked"); startSnow();
+}
+function countdownText() {
+  const n = new Date(nowEff() + 3600000); // MEZ
+  const y = n.getUTCFullYear(), m = n.getUTCMonth(), d = n.getUTCDate();
+  const today = Date.UTC(y, m, d), eve = Date.UTC(m === 0 && d <= 6 ? y - 1 : y, 11, 24);
+  const nights = Math.round((eve - today) / 86400000);
+  if (nights > 1) return nights > 60 ? "" : "Noch " + nights + " Nächte bis Heiligabend"; // ✎
+  if (nights === 1) return "Noch eine Nacht bis Heiligabend";                                // ✎
+  if (nights === 0) return "Heute ist Heiligabend ✨";                                       // ✎
+  return nights >= -13 ? "Frohe Weihnachten ✨" : "";                                         // ✎ bis 6. Januar
+}
+function nightScene() {
+  const stars = h("div", { class: "stars" });
+  for (let i = 0; i < 70; i++) {
+    const st = h("i"); st.style.left = Math.random() * 100 + "%"; st.style.top = Math.random() * 62 + "%";
+    const z = Math.random() < 0.15 ? 3 : Math.random() < 0.5 ? 2 : 1; st.style.width = st.style.height = z + "px";
+    st.style.animationDelay = -Math.random() * 4 + "s"; st.style.animationDuration = 3 + Math.random() * 4 + "s"; stars.append(st);
+  }
+  const wrap = h("div", { class: "night", "aria-hidden": "true" }, stars);
+  wrap.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 560 300" xmlns="http://www.w3.org/2000/svg">
+  <defs><radialGradient id="cg" cx="50%" cy="60%" r="50%"><stop offset="0" stop-color="#ffd9a0" stop-opacity=".95"/><stop offset=".35" stop-color="#e8b56a" stop-opacity=".45"/><stop offset="1" stop-color="#e8b56a" stop-opacity="0"/></radialGradient>
+  <linearGradient id="win" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2342"/><stop offset="1" stop-color="#3a2a2a"/></linearGradient></defs>
+  <path d="M0 300 L0 250 Q140 215 280 232 Q420 248 560 222 L560 300 Z" fill="#0b1020"/>
+  <path d="M0 300 L0 268 Q160 246 300 258 Q440 270 560 252 L560 300 Z" fill="#dfe6f2" opacity=".10"/>
+  <g transform="translate(200 70)"><rect x="0" y="0" width="160" height="170" rx="6" fill="url(#win)" stroke="#5a4a3a" stroke-width="6"/>
+  <circle class="glow" cx="80" cy="128" r="78" fill="url(#cg)"/>
+  <rect x="72" y="112" width="16" height="40" rx="3" fill="#efe4cf"/><path class="glow" d="M80 92 C88 102 86 110 80 112 C74 110 72 102 80 92 Z" fill="#ffcf7a"/>
+  <line x1="80" y1="3" x2="80" y2="167" stroke="#5a4a3a" stroke-width="5"/><line x1="3" y1="70" x2="157" y2="70" stroke="#5a4a3a" stroke-width="5"/>
+  <path d="M-6 172 H166 V180 H-6 Z" fill="#5a4a3a"/><path d="M-4 170 Q40 160 80 166 Q120 160 164 170 Z" fill="#eef2f8" opacity=".55"/></g>
+  <g fill="#0e1428"><path d="M60 250 l22 -70 l22 70 z"/><path d="M66 222 l16 -50 l16 50 z"/><path d="M470 244 l18 -58 l18 58 z"/><path d="M476 220 l12 -40 l12 40 z"/></g></svg>`);
+  return wrap;
 }
 
 function choosePin(code) {
@@ -724,8 +815,11 @@ document.addEventListener("visibilitychange", async () => {
 
 // ======================= Hauptbereich =======================
 async function enterMain() {
+  ensureState();
+  document.body.classList.remove("locked");
   await loadContent();
   if ((await sync(true)) === "revoked") return;
+  if (!S.wizardDone) return showWizard(0);
   showCalendar();
   startSnow();
 }
@@ -770,6 +864,7 @@ function showCalendar() {
   }
   show(
     h("div", { class: "top" }, h("h1", {}, "Advent 2027"), h("div", { class: "topbtns" },
+      h("button", { class: "iconbtn", "aria-label": "Sterne und Puzzle", onclick: showStars }, "⭐", starsLeft() ? h("span", { class: "count" }, String(starsLeft())) : ""),
       h("button", { class: "iconbtn", "aria-label": "Gutscheine", onclick: showVouchers }, "✦", openVoucherCount() ? h("span", { class: "count" }, String(openVoucherCount())) : ""),
       h("button", { class: "iconbtn", "aria-label": "Einstellungen", onclick: showSettings }, "⚙"))),
     contentError ? h("p", { class: "card small muted" }, CONFIG.env === "test" ? "TEST: " + contentError : "Die Briefe sind gerade noch unterwegs. Schau gleich noch einmal vorbei.") : "",
@@ -861,19 +956,31 @@ async function showDay(d, firstOpen) {
   if (firstOpen) setTimeout(() => Sound.play("rustle"), 120);
   const im = await dayImage(d).catch(() => null);
   const foundBox = h("div", { class: "card stack" });
-  if (S.found[d]) {
-    foundBox.append(h("h3", {}, "Gefunden ✨"), h("p", { class: "muted small" }, "Dieses Versteck hast du schon entdeckt."));
+  const wordIn = (ph) => h("input", { placeholder: ph, autocapitalize: "none", autocorrect: "off", spellcheck: "false", autocomplete: "off", enterkeyhint: "done" });
+  if (S.found[d] && S.words[d]) {
+    foundBox.append(h("h3", {}, "Gefunden ✨"), h("p", { class: "muted small" }, "Dieses Versteck hast du schon entdeckt. ⭐ Dein Wunschstern und dein Puzzleteil sind gesammelt."));
+  } else if (S.found[d]) {
+    const inp = wordIn("Lösungswort von der Karte");
+    const check = async () => {
+      if (!inp.value.trim()) return;
+      if ((await solutionHash(c.solution.salt, inp.value)) === c.solution.hash) { inp.blur(); await wordFound(d, inp.value); rerender(); }
+      else { inp.classList.remove("shake"); void inp.offsetWidth; inp.classList.add("shake"); toast("Das ist es noch nicht ganz. Vielleicht hilft ein zweiter Blick."); }
+    };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); check(); } });
+    foundBox.append(h("h3", {}, "Gefunden ✨"), h("p", { class: "muted small" }, "Magst du das Wort von der Karte noch nachtragen? Dafür gibt es einen ⭐ Wunschstern und ein Puzzleteil."),
+      inp, h("button", { class: "ghost", onclick: check }, "Nachtragen"));
   } else {
     const inp = h("input", { placeholder: "Lösungswort von der Karte", autocapitalize: "none", autocorrect: "off", spellcheck: "false", autocomplete: "off", enterkeyhint: "done" });
     const check = async () => {
       if (!inp.value.trim()) return;
-      if ((await solutionHash(c.solution.salt, inp.value)) === c.solution.hash) { inp.blur(); markFound(d, "wort"); }
+      if ((await solutionHash(c.solution.salt, inp.value)) === c.solution.hash) { inp.blur(); await wordFound(d, inp.value, true); markFound(d, "wort"); }
       else { inp.classList.remove("shake"); void inp.offsetWidth; inp.classList.add("shake"); toast("Das ist es noch nicht ganz. Vielleicht hilft ein zweiter Blick."); }
     };
     inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); check(); } });
     foundBox.append(
       h("h3", {}, "Hast du es gefunden?"),
-      h("p", { class: "small muted" }, "Auf der Karte im Versteck steht ein Wort. Du kannst es eintragen oder einfach auf „Hab's gefunden“ tippen. Beides zählt gleich."),
+      h("p", { class: "small muted" }, "Auf der Karte im Versteck steht ein Wort. Du kannst es eintragen oder einfach auf „Hab's gefunden“ tippen."),
+      h("p", { class: "small gold" }, "Mit dem Wort von der Karte wartet eine kleine Überraschung. ⭐"),
       inp,
       h("div", { class: "row" },
         h("button", { onclick: check }, "Prüfen"),
@@ -948,7 +1055,35 @@ async function tipRow(d, l, c) {
   return row;
 }
 
-function compose(d, l, c) {
+async function catLevel(L) {
+  if (dec.cat[L]) return dec.cat[L];
+  const box = CONTENT && CONTENT.cat && CONTENT.cat[L]; const sd = LEVEL_START[L];
+  if (!box || !hasDay(sd)) return null;
+  try { return (dec.cat[L] = await aesOpen(unb64u(S.dayKeys[sd]), box)); } catch { return null; }
+}
+async function hasCatalog(d) { return !!(await catLevel(1)) && !!(await catLevel(levelOf(d))); }
+const normT = (t) => String(t || "").trim().toLowerCase();
+function usedTexts() {
+  const u = new Set();
+  for (const o of Object.values(S.offers)) if (["open", "accepted", "counter"].includes(o.status)) u.add(normT(o.text));
+  for (const v of S.vouchers) u.add(normT(v.text));
+  return u;
+}
+async function drawTask(d, tip, exclude) {
+  const L = levelOf(d), used = usedTexts(), ex = new Set((exclude || []).map(normT));
+  const pools = {};
+  for (let x = 1; x <= L; x++) { const c = await catLevel(x); pools[x] = ((c && c["t" + tip]) || []).filter((t) => !used.has(normT(t)) && !ex.has(normT(t))); }
+  const lower = []; for (let x = 1; x < L; x++) lower.push(...pools[x]);
+  const cur = pools[L] || [];
+  const pick = (a) => a[Math.floor(Math.random() * a.length)];
+  if (cur.length && (!lower.length || Math.random() < 0.7)) return pick(cur);
+  if (lower.length) return pick(lower);
+  // alles einmal gezeigt: nur „bereits gezeigt“ wieder zulassen
+  if (exclude && exclude.length) return drawTask(d, tip, []);
+  return null;
+}
+
+async function compose(d, l, c) {
   let chosen = null;
   const title = h("h3", {}, "Was bietest du mir für Tipp " + l + "?");
   const hint = h("p", { class: "small muted" }, "Du kannst dein Angebot jederzeit zurückziehen.");
@@ -958,9 +1093,29 @@ function compose(d, l, c) {
     getText = () => field.value.trim();
   } else if (l === 2) {
     const sugg = (c.offers && c.offers.tip2) || "";
-    field = h("textarea", { maxlength: 400 }); field.value = sugg;
-    getText = () => field.value.trim(); edited = () => field.value.trim() !== sugg.trim();
-    hint.textContent = "Mein Vorschlag steht schon da. Du kannst ihn gern ändern.";
+    const ta = h("textarea", { maxlength: 400 }); ta.value = sugg;
+    const shown = new Set([sugg.trim()]);
+    const more = h("button", { class: "ghost", onclick: async () => {
+      const t = await drawTask(d, 2, [...shown]); if (!t) return toast("Gerade habe ich keine weitere Anregung.");
+      shown.add(t); ta.value = t; ta.classList.remove("suggest-pop"); void ta.offsetWidth; ta.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 400 }); Sound.play("sparkle");
+    } }, "✨ Andere Anregung");
+    field = h("div", { class: "stack" }, ta, more);
+    getText = () => ta.value.trim(); edited = () => !shown.has(ta.value.trim());
+    hint.textContent = "Mein Vorschlag steht schon da. Du kannst ihn gern ändern oder dir eine andere Anregung holen.";
+  } else if (await hasCatalog(d)) {
+    let current3 = null; const shown = [];
+    const card = h("div", { class: "suggest", hidden: true });
+    const own = h("textarea", { maxlength: 400, placeholder: "Deine eigene Idee …", hidden: true });
+    const btn = h("button", { class: "magic", style: "color:var(--bg)", onclick: async () => {
+      const t = await drawTask(d, 3, shown); if (!t) return toast("Gerade habe ich keinen weiteren Vorschlag.");
+      shown.push(t); current3 = t; own.hidden = true; card.hidden = false; card.textContent = t;
+      card.classList.remove("pop"); void card.offsetWidth; card.classList.add("pop"); Sound.play("sparkle");
+      btn.textContent = "✨ Anderer Vorschlag"; btn.classList.remove("magic"); btn.className = "ghost"; btn.style.color = "";
+    } }, "✨ Vorschlag zeigen");
+    const ownBtn = h("button", { class: "linkbtn", onclick: () => { own.hidden = false; card.hidden = true; current3 = null; own.focus(); } }, "Eigene Idee eintragen");
+    field = h("div", { class: "stack" }, card, own, h("div", { class: "row" }, btn, ownBtn));
+    getText = () => (own.hidden ? current3 || "" : own.value.trim());
+    hint.textContent = "Lass dir etwas vorschlagen, so oft du magst, oder schreib deine eigene Idee.";
   } else {
     const opts = (c.offers && c.offers.tip3) || [];
     field = h("div", {}, ...opts.map((o, i) => {
@@ -1020,6 +1175,33 @@ async function acceptCounter(o) {
   o.status = "superseded"; await save();
   await sendOffer(o.day, o.level, o.counterText, false);
 }
+// ⭐ Wort richtig: Stern + Puzzleteil
+async function wordFound(d, word, quiet) {
+  if (S.words[d]) return;
+  S.words[d] = normalizeWord(word); await save();
+  const got = await unlockTiles();
+  if (S.found[d]) await queue({ type: "found", day: d, via: "wort" });
+  setTimeout(() => toast("⭐ Ein Wunschstern" + (got.includes(String(d)) ? " und ein Puzzleteil" : "") + " für dich ✨", 4200), quiet ? 1600 : 0);
+  if (!quiet) { starBurst(); Sound.play("sparkle"); }
+}
+async function unlockTiles() {
+  const P = CONTENT && CONTENT.portrait; const got = [];
+  if (!P) return got;
+  for (const [d, w] of Object.entries(S.words)) {
+    if (S.tiles[d] || !P.tiles[d]) continue;
+    try {
+      const dc = await dayContent(Number(d)); if (!dc) continue;
+      S.tiles[d] = { p: P.tiles[d].p, img: await aesOpen(await tileKey(w, dc.solution.salt), P.tiles[d].box) }; S.tilesNew[d] = true; got.push(d);
+    } catch {}
+  }
+  if (!S.portraitKey && P.wrapAll && Object.keys(S.words).length >= 24) {
+    try { const ws = []; for (let d = 1; d <= 24; d++) ws.push(S.words[d]); S.portraitKey = await aesOpen(await allKey(ws, P.salt), P.wrapAll); } catch {}
+  }
+  if (got.length || S.portraitKey) await save();
+  return got;
+}
+const starsLeft = () => Math.max(0, Object.keys(S.words || {}).length - (S.wishes || []).length);
+
 async function markFound(d, via) {
   if (S.found[d]) return;
   let hadOpen = false;
@@ -1085,7 +1267,17 @@ function handle(msg) {
     if (msg.action === "swap-reject") { v.swapPending = null; v.note = msg.note || ""; toast("Du hast eine Antwort zu deinem Tauschwunsch."); }
     return;
   }
+  if (msg.type === "wish") {
+    const w = S.wishes.find((x) => x.id === msg.id); if (!w) return;
+    if (msg.action === "done") { w.status = "erfüllt"; w.note = msg.note || ""; toast("Dein Wunsch ist erfüllt ✨"); }
+    return;
+  }
+  if (msg.type === "portrait") { S.portraitKey = msg.key; toast("Ein Geschenk wartet auf dich ⭐"); return; }
   if (msg.type === "snapshot") {
+    Object.assign(S.words, msg.words || {});
+    for (const w of msg.wishes || []) if (!S.wishes.some((x) => x.id === w.id)) S.wishes.push(w);
+    if (msg.portraitKey) S.portraitKey = msg.portraitKey;
+    setTimeout(() => unlockTiles().then(() => rerender()), 300);
     Object.assign(S.tipKeys, msg.tipKeys || {}); Object.assign(S.found, msg.found || {});
     for (const v of msg.vouchers || []) if (!S.vouchers.some((x) => x.id === v.id)) S.vouchers.push(v);
     if (msg.absent) S.absent = msg.absent;
@@ -1116,6 +1308,7 @@ function rerender() {
   if (current.view === "calendar") showCalendar();
   else if (current.view === "day") showDay(current.day);
   else if (current.view === "vouchers") showVouchers();
+  else if (current.view === "stars") showStars();
 }
 
 function starBurst() {
@@ -1155,7 +1348,8 @@ function showSettings() {
       [...seg.children].forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     } }, t); return b; }));
   items.push(h("div", { class: "card", style: "margin-top:1rem" }, h("div", { class: "switchrow" }, h("strong", {}, "Schriftgröße der Briefe"), seg)));
-  items.push(pushBox, h("div", { class: "row", style: "margin-top:1rem" }, h("button", { class: "quiet", onclick: () => { close(); changePin(); } }, "PIN ändern")));
+  items.push(pushBox, h("div", { class: "row", style: "margin-top:1rem" }, h("button", { class: "quiet", onclick: () => { close(); changePin(); } }, "PIN ändern"),
+    h("button", { class: "quiet", onclick: () => { close(); showWizard(0); } }, "Einführung ansehen")));
   pushSupport().then((st) => {
     pushBox.replaceChildren(h("strong", {}, "Benachrichtigungen"));
     if (st === "nein") pushBox.append(h("p", { class: "small muted" }, "Dieses Gerät unterstützt leider keine Benachrichtigungen."));
@@ -1224,6 +1418,130 @@ function askFreeTip(d, l) {
         toast("Deine Bitte ist unterwegs ✨"); startPolling(); rerender();
       } }, "Bitten"),
       h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+
+// ======================= Sterne & Puzzle =======================
+async function showStars() {
+  current = { view: "stars" };
+  await unlockTiles();
+  const P = CONTENT && CONTENT.portrait;
+  const nWords = Object.keys(S.words).length, left = starsLeft();
+  let puzzle = "";
+  if (P) {
+    if (S.portraitKey) {
+      const img = h("img", { alt: "Euer Bild" });
+      puzzle = h("div", { class: "stack" }, h("div", { class: "puzzle whole" }, img),
+        h("button", { onclick: savePortrait }, "Bild in voller Auflösung speichern"));
+      loadPortrait().then((u) => { if (u) img.src = u; }).catch(() => {});
+      // Vorschau aus den Teilen, bis die große Datei da ist
+      if (Object.keys(S.tiles).length) img.src = await assembled();
+    } else {
+      const cells = [];
+      for (let p = 0; p < 24; p++) {
+        const e = Object.entries(S.tiles).find(([, t]) => t.p === p);
+        const dd = Object.entries(P.tiles).find(([, t]) => t.p === p);
+        cells.push(e ? h("div", {}, h("img", { src: "data:image/jpeg;base64," + b64std(e[1].img), alt: "", class: S.tilesNew[e[0]] ? "new" : "" })) : h("div", {}, dd ? dd[0] : ""));
+      }
+      S.tilesNew = {}; save();
+      puzzle = h("div", { class: "puzzle" }, ...cells);
+    }
+  }
+  const lvl = levelOf(Math.max(1, latestDay()));
+  const ex = WISH_EX[Math.min(WISH_EX.length - 1, lvl - 1 + Math.floor(Math.random() * 2))];
+  const wishList = [...S.wishes].sort((a, b) => b.ts - a.ts).map((w) => h("div", { class: "wish" },
+    h("div", { class: "row" }, h("span", { class: "pill " + (w.status === "erfüllt" ? "ok" : "wait") }, w.status === "erfüllt" ? "erfüllt" : "gewünscht")),
+    h("p", { class: "quote", style: "font-family:var(--serif);margin:.4rem 0" }, "„" + w.text + "“"), w.note ? h("p", { class: "small note" }, w.note) : ""));
+  show(
+    h("div", { class: "daybar" }, h("button", { class: "back", onclick: showCalendar }, "Kalender")),
+    h("h2", {}, "Deine Sterne"),
+    h("p", {}, h("span", { class: "starcount" }, "⭐ " + left), " ", h("span", { class: "muted small" }, left === 1 ? "Wunschstern frei" : "Wunschsterne frei")),
+    h("p", { class: "small muted" }, "Für jedes Wort von einer Karte gibt es einen Wunschstern und ein Puzzleteil. Fehlende Wörter kannst du jederzeit nachtragen."),
+    left ? h("button", { onclick: () => makeWish(ex) }, "Einen Wunsch einlösen") : "",
+    P ? h("h3", { style: "margin-top:1.4rem" }, S.portraitKey ? "Euer Bild ✨" : "Dein Puzzle · " + Object.keys(S.tiles).length + " von 24") : "",
+    puzzle,
+    wishList.length ? h("h3", { style: "margin-top:1.4rem" }, "Deine Wünsche") : "", ...wishList,
+  );
+}
+function makeWish(ex) {
+  const t = h("textarea", { maxlength: 400, placeholder: "z. B. „" + ex + "“" });
+  const close = sheet(h("h3", {}, "Dein Wunsch ⭐"), h("p", { class: "small muted" }, "Wünsch dir etwas von mir. Er gilt sofort als zugesagt."), t,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => {
+        const text = t.value.trim(); if (!text) return toast("Schreib mir ruhig, was du dir wünschst.");
+        if (!starsLeft()) return close();
+        close(); const w = { id: randId(), text, ts: Date.now(), status: "offen" };
+        S.wishes.push(w); await queue({ type: "wish", id: w.id, text, ts: w.ts });
+        starBurst(); Sound.play("chord"); toast("Dein Wunsch ist angekommen ✨"); showStars();
+      } }, "Wunsch senden"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
+async function assembled() {
+  const c = document.createElement("canvas"); c.width = 480; c.height = 720; const g = c.getContext("2d");
+  g.fillStyle = "#141b31"; g.fillRect(0, 0, 480, 720);
+  for (const t of Object.values(S.tiles)) {
+    const im = new Image(); im.src = "data:image/jpeg;base64," + b64std(t.img); await im.decode().catch(() => {});
+    g.drawImage(im, (t.p % 4) * 120, Math.floor(t.p / 4) * 120, 120, 120);
+  }
+  return c.toDataURL("image/jpeg", 0.85);
+}
+let portraitUrl = null;
+async function loadPortrait() {
+  if (portraitUrl) return portraitUrl;
+  const r = await fetch("portrait.enc", { cache: "no-cache" }); if (!r.ok) throw new Error("portrait.enc fehlt");
+  const j = await r.json();
+  const bytes = await aesOpenBytes(unb64u(S.portraitKey), j);
+  return (portraitUrl = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })));
+}
+async function savePortrait() {
+  try {
+    const u = await loadPortrait(); const blob = await (await fetch(u)).blob();
+    const file = new File([blob], "Familienportraet-Advent-2027.jpg", { type: "image/jpeg" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+    const a = h("a", { href: u, download: file.name }); document.body.append(a); a.click(); a.remove();
+  } catch (e) { if (e && e.name !== "AbortError") toast("Das Bild ist gerade noch unterwegs. Versuch es gleich noch einmal."); }
+}
+
+// ======================= Einrichtungsassistent =======================
+async function showWizard(step) {
+  current = { view: "wizard" };
+  const N = 5, next = () => showWizard(step + 1);
+  const dots = h("div", { class: "dots" }, ...[...Array(N)].map((_, i) => h("i", { class: i === step ? "on" : "" })));
+  const skip = h("button", { class: "quiet", onclick: next }, "Später");
+  let card;
+  if (step === 0) card = h("div", { class: "card stack" }, h("h2", {}, "Willkommen ✨"),
+    h("p", {}, "Schön, dass du da bist. Ab dem 1. Dezember öffnet sich hier jeden Tag ein Türchen mit einem Brief für dich."), // ✎
+    h("p", { class: "small muted" }, "Zu jedem Brief gehört ein Versteck. Wenn du magst, gibt es Tipps dazu. Ein paar Einstellungen, dann geht es los."), // ✎
+    h("button", { onclick: next }, "Los geht's"));
+  else if (step === 1) {
+    const sw = h("button", { class: "switch", role: "switch", "aria-label": "Töne", "aria-checked": String(Sound.enabled()), onclick: () => {
+      const v = !Sound.enabled(); Sound.set(v); sw.setAttribute("aria-checked", String(v)); if (v) Sound.play("bell"); } });
+    card = h("div", { class: "card stack" }, h("h2", {}, "Töne"),
+      h("div", { class: "switchrow" }, h("p", { class: "small muted", style: "margin:0" }, "Leise Klänge beim Öffnen, Finden und bei neuen Tipps."), sw),
+      h("button", { class: "quiet", onclick: () => Sound.play("chord") }, "Ton testen"),
+      h("div", { class: "row" }, h("button", { onclick: next }, "Weiter")));
+  } else if (step === 2) {
+    const st = await pushSupport();
+    const body = st === "nein" ? h("p", { class: "small muted" }, "Dieses Gerät unterstützt leider keine Benachrichtigungen.")
+      : st === "homescreen" ? h("p", { class: "small muted" }, "Benachrichtigungen gibt es, wenn du den Kalender vom Home-Bildschirm aus öffnest. Du kannst sie später unter ⚙ einschalten.")
+      : st === "denied" ? h("p", { class: "small muted" }, "Benachrichtigungen sind in den Einstellungen des Geräts ausgeschaltet.")
+      : h("button", { onclick: async (e) => { e.currentTarget.disabled = true; try { await enablePush(api); toast("Benachrichtigungen sind an ✨"); next(); } catch (x) { toast(x.message, 5000); e.currentTarget.disabled = false; } } }, st === "granted" ? "Neu verbinden" : "Erlauben");
+    card = h("div", { class: "card stack" }, h("h2", {}, "Benachrichtigungen"),
+      h("p", { class: "small muted" }, "Ich sage dir kurz Bescheid, wenn es Neuigkeiten gibt. Ganz neutral, ohne Inhalt."), body,
+      h("div", { class: "row" }, h("button", { class: "ghost", onclick: next }, "Weiter")));
+  } else if (step === 3) {
+    const fsNow = () => localStorage.getItem("advent27-fs") || "0";
+    const seg = h("div", { class: "seg" }, ...[["0", ".95rem"], ["1", "1.15rem"], ["2", "1.35rem"]].map(([v, fz]) => {
+      const b = h("button", { "aria-pressed": String(fsNow() === v), "aria-label": ["normal", "groß", "sehr groß"][v], style: "font-size:" + fz, onclick: () => {
+        try { localStorage.setItem("advent27-fs", v); } catch {} document.documentElement.dataset.fs = v;
+        [...seg.children].forEach((x) => x.setAttribute("aria-pressed", String(x === b))); } }, "A"); return b; }));
+    card = h("div", { class: "card stack" }, h("h2", {}, "Schriftgröße"), seg,
+      h("p", { class: "sample" }, "Meine Hübsche, so sehen die Briefe aus. Lies sie so, wie es für dich am angenehmsten ist."), // ✎
+      h("div", { class: "row" }, h("button", { onclick: next }, "Weiter")));
+  } else {
+    card = h("div", { class: "card stack" }, h("h2", {}, "Fertig ✨"), h("p", {}, "Viel Freude beim ersten Türchen ✨"), // ✎
+      h("button", { onclick: async () => { S.wizardDone = Date.now(); await save(); showCalendar(); startSnow(); } }, "Zum Kalender"));
+  }
+  show(h("div", { class: "wizard" }, dots, card, step > 0 && step < N - 1 ? h("p", { class: "center" }, skip) : ""));
 }
 
 // ======================= Gutscheine (Schatzkiste) =======================

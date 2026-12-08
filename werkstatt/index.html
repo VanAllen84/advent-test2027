@@ -407,10 +407,24 @@ const Sound = (() => {
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const b64std = (s) => { s = String(s).replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return s; };
 
+// ===== m5: Bytes verschlüsseln (Druckbild), Stufen, Puzzle-Schlüssel =====
+async function aesSealBytes(rawKey, bytes) {
+  const iv = rand(12); const k = await aesKeyFromRaw(rawKey, ["encrypt"]);
+  return { iv: b64u(iv), ct: b64u(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, bytes)) };
+}
+async function aesOpenBytes(rawKey, box) {
+  const k = await aesKeyFromRaw(rawKey, ["decrypt"]);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64u(box.iv) }, k, unb64u(box.ct)));
+}
+const LEVEL_START = { 1: 1, 2: 7, 3: 13, 4: 19 };
+const levelOf = (d) => (d <= 6 ? 1 : d <= 12 ? 2 : d <= 18 ? 3 : 4);
+const tileKey = (word, saltB64) => deriveKey("tile|" + normalizeWord(word), unb64u(saltB64), 60000);
+const allKey = (words, saltB64) => deriveKey("all|" + words.map(normalizeWord).join("|"), unb64u(saltB64), 60000);
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m4-8";
+const APP_VERSION = "m5-1";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -436,6 +450,7 @@ const appUrl = () => new URL("../", location.href).href;
 function ensureState() {
   S.vouchers = S.vouchers || {}; S.unlocked = S.unlocked || {}; S.absent = S.absent || null; S.absentUsed = S.absentUsed || {};
   S.hidden = S.hidden || {}; S.images = S.images || {}; S.contentImportedAt = S.contentImportedAt || 0; S.contentBuiltAt = S.contentBuiltAt || 0;
+  S.wishes = S.wishes || {}; S.catalog = S.catalog || null; S.portrait = S.portrait || null;
 }
 
 function toast(text, ms = 3200) { const t = h("div", { class: "toast", role: "status" }, text); document.body.append(t); setTimeout(() => t.remove(), ms); }
@@ -565,7 +580,7 @@ function render() {
   }
   stopPairPoll();
   const n = openOffers().length + swapRequests().length;
-  const nv = Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1) ? 0 : Object.values(S.vouchers).filter((v) => v.status === "offen").length;
+  const nv = (Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1) ? 0 : Object.values(S.vouchers).filter((v) => v.status === "offen").length) + Object.values(S.wishes || {}).filter((w) => w.status === "offen").length;
   const tabs = [["inbox", "Eingang"], ["days", "Tage"], ["vouchers", "Gutscheine"], ["connect", "Verbindung"], ["content", "Inhalte"], ["more", "Mehr"]];
   const bar = h("div", { class: "tabs" }, ...tabs.map(([id, label]) => h("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; render(); } }, label, id === "inbox" && n ? h("span", { class: "badge" }, String(n)) : "", id === "vouchers" && nv ? h("span", { class: "badge" }, String(nv)) : "")));
   const body = { inbox: viewInbox, days: viewDays, vouchers: viewVouchers, connect: viewConnect, content: viewContent, more: viewMore }[tab]();
@@ -677,7 +692,26 @@ function grantTip(d, l) {
 }
 
 // ---------- Gutscheine ----------
+function viewWishes() {
+  const ws = Object.values(S.wishes).sort((a, b) => (a.status === "offen" ? 0 : 1) - (b.status === "offen" ? 0 : 1) || b.ts - a.ts);
+  if (!ws.length) return "";
+  return h("div", { class: "stack", style: "margin-bottom:1.2rem" }, h("h3", {}, "⭐ Ihre Wünsche an dich"),
+    ...ws.map((w) => h("div", { class: "card" },
+      h("div", { class: "row" }, h("span", { class: "pill " + (w.status === "offen" ? "wait" : "ok") }, w.status), h("span", { class: "small muted" }, fmt(w.ts))),
+      h("p", { class: "quote" }, "„" + w.text + "“"), w.note ? h("p", { class: "small note" }, w.note) : "",
+      w.status === "offen" ? h("button", { class: "ghost", onclick: () => wishDone(w) }, "Erfüllt ✓") : "")));
+}
+function wishDone(w) {
+  const note = h("textarea", { rows: 2, placeholder: "Ein paar Worte dazu (freiwillig)" });
+  const close = sheet(h("h3", {}, "Wunsch erfüllt"), h("p", { class: "quote" }, "„" + w.text + "“"), note,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => { close(); w.status = "erfüllt"; w.note = note.value.trim(); await queue({ type: "wish", id: w.id, action: "done", note: w.note }); toast("✨"); render(); } }, "Senden"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
+}
 function viewVouchers() {
+  return h("div", {}, viewWishes(), viewVouchersList());
+}
+function viewVouchersList() {
   const list = Object.values(S.vouchers).sort((a, b) => b.ts - a.ts);
   if (!list.length) return h("p", { class: "card muted" }, "Noch keine Gutscheine.");
   const nOpen = list.filter((v) => v.status === "offen").length;
@@ -794,12 +828,23 @@ function viewContent() {
         : h("button", { class: "ghost", onclick: connectRepo }, "Mit privatem Repo verbinden"),
       h("details", {}, h("summary", { class: "small muted" }, "Oder Dateien von Hand auswählen"),
         h("div", { class: "stack", style: "margin-top:.5rem" }, file, h("button", { class: "ghost", onclick: () => importContent(file) }, "Importieren"))),
-      days ? h("p", { class: "small" }, h("span", { class: "pill ok" }, days + " Tage"), " ", imgs ? h("span", { class: "pill ok" }, imgs + " Bilder") : h("span", { class: "pill" }, "keine Bilder"), " importiert") : ""),
+      days ? h("p", { class: "small" }, h("span", { class: "pill ok" }, days + " Tage"), " ", imgs ? h("span", { class: "pill ok" }, imgs + " Bilder") : h("span", { class: "pill" }, "keine Bilder"), " ",
+        S.catalog ? h("span", { class: "pill ok" }, (S.catalog.n3 + S.catalog.n2) + " Aufgaben") : h("span", { class: "pill" }, "kein Katalog"), " ",
+        S.portrait ? h("span", { class: "pill ok" }, "Puzzle-Bild") : h("span", { class: "pill" }, "kein Puzzle-Bild"), " importiert") : ""),
     h("div", { class: "card stack" },
       h("h3", {}, "2 · content.enc erstellen"),
       h("p", { class: "small muted" }, "Verschlüsselte Datei für das Repo (neben index.html). Enthält keine Verstecke und keinen Klartext."),
       h("button", { disabled: !days, onclick: buildContent }, "content.enc herunterladen"),
       S.contentBuiltAt ? h("p", { class: "small" }, S.contentBuiltAt >= S.contentImportedAt ? h("span", { class: "pill ok" }, "aktuell") : h("span", { class: "pill wait" }, "⚠ seit dem letzten Import nicht neu erzeugt"), " zuletzt erzeugt: " + fmt(S.contentBuiltAt)) : ""),
+    h("div", { class: "card stack" },
+      h("h3", {}, "Puzzle-Bild"),
+      S.portrait
+        ? h("div", { class: "row", style: "align-items:flex-start" }, h("img", { src: S.portrait.preview, alt: "", style: "width:60px;border-radius:6px" }),
+            h("p", { class: "small muted", style: "flex:1;margin:0" }, S.portrait.name + " · " + S.portrait.w + " × " + S.portrait.h + " px · Druck bis ca. " + Math.round(S.portrait.w / 150 * 2.54) + " × " + Math.round(S.portrait.h / 150 * 2.54) + " cm"))
+        : h("p", { class: "small muted" }, "Lege ein Bild „portrait.jpg“ (Hochformat 2:3) in den Ordner bilder/ des Inhalte-Repos und lade neu."),
+      S.portrait ? h("button", { class: "ghost", onclick: buildPortrait }, "portrait.enc herunterladen") : "",
+      S.portrait && S.portraitBuiltAt ? h("p", { class: "small" }, h("span", { class: "pill ok" }, "erzeugt " + fmt(S.portraitBuiltAt))) : "",
+      S.portrait && S.her ? h("button", { class: "quiet", onclick: releasePortrait }, S.portraitReleased ? "Erneut freigeben (freigegeben " + fmt(S.portraitReleased) + ")" : "Ganzes Bild jetzt freigeben") : ""),
     h("div", { class: "card stack" },
       h("h3", {}, "3 · Tagesschlüssel hochladen"),
       h("p", { class: "small muted" }, "Verschlüsselt an ihr Gerät. Der Worker gibt sie erst am jeweiligen Tag heraus."),
@@ -882,12 +927,61 @@ async function processImage(file) {
   return { full, thumb: tiny.toDataURL("image/png") };
 }
 
+// ---------- Aufgaben-Katalog (aufgaben.md) ----------
+function parseCatalog(text) {
+  const cat = { t2: { 1: [], 2: [], 3: [], 4: [] }, t3: { 1: [], 2: [], 3: [], 4: [] } };
+  let cur = null;
+  for (const raw of String(text).replace(/\r\n?/g, "\n").split("\n")) {
+    const line = raw.trim();
+    const hd = line.match(/^#{2,3}\s*Tipp\s*([23])\D+Stufe\s*([1-4])/i);
+    if (hd) { cur = cat["t" + hd[1]][hd[2]]; continue; }
+    if (/^#/.test(line)) { cur = null; continue; }
+    const it = line.match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
+    if (it && cur) cur.push(it[1].trim());
+  }
+  const n3 = Object.values(cat.t3).flat().length, n2 = Object.values(cat.t2).flat().length;
+  if (!n3) throw new Error("aufgaben.md: keine Abschnitte „## Tipp 3 · Stufe 1“ … gefunden");
+  return { ...cat, n3, n2 };
+}
+const PORTRAIT_RE = /^(portrait|porträt|portraet|puzzle|familienbild)[^/]*\.(jpe?g|png|webp)$/i;
+async function processPortrait(file) {
+  const u8 = new Uint8Array(await file.arrayBuffer());
+  const type = sniffImage(u8); if (!type) throw new Error("Puzzle-Bild: unbekanntes Format");
+  const url = URL.createObjectURL(new Blob([u8], { type }));
+  let im; try { im = await loadImg(url); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  const w = im.naturalWidth, hh = im.naturalHeight;
+  let cw = w, ch = hh; if (w / hh > 2 / 3) cw = Math.round(hh * 2 / 3); else ch = Math.round(w * 1.5);
+  const sx = Math.round((w - cw) / 2), sy = Math.round((hh - ch) / 2);
+  let full, fw = cw, fh = ch;
+  if (type === "image/jpeg" && Math.abs(w / hh - 2 / 3) < 0.01) { full = b64u(u8); fw = w; fh = hh; }   // Original unverändert = beste Druckqualität
+  else {
+    const sc = Math.min(1, Math.sqrt(16e6 / (cw * ch))); fw = Math.round(cw * sc); fh = Math.round(ch * sc);
+    const c = document.createElement("canvas"); c.width = fw; c.height = fh;
+    c.getContext("2d").drawImage(im, sx, sy, cw, ch, 0, 0, fw, fh);
+    full = b64u(new Uint8Array(await (await new Promise((r) => c.toBlob(r, "image/jpeg", 0.92))).arrayBuffer()));
+  }
+  const big = document.createElement("canvas"); big.width = 960; big.height = 1440;
+  big.getContext("2d").drawImage(im, sx, sy, cw, ch, 0, 0, 960, 1440);
+  const tiles = [];
+  for (let i = 0; i < 24; i++) {
+    const t = document.createElement("canvas"); t.width = t.height = 240;
+    t.getContext("2d").drawImage(big, (i % 4) * 240, Math.floor(i / 4) * 240, 240, 240, 0, 0, 240, 240);
+    tiles.push(b64u(new Uint8Array(await (await new Promise((r) => t.toBlob(r, "image/jpeg", 0.85))).arrayBuffer())));
+  }
+  const pos = [...Array(24).keys()]; for (let i = 23; i > 0; i--) { const j = rand(1)[0] % (i + 1); [pos[i], pos[j]] = [pos[j], pos[i]]; }
+  const prev = document.createElement("canvas"); prev.width = 120; prev.height = 180; prev.getContext("2d").drawImage(big, 0, 0, 120, 180);
+  return { full, w: fw, h: fh, tiles, pos, preview: prev.toDataURL("image/jpeg", 0.7), name: file.name.split("/").pop() };
+}
+
 async function importContent(file) {
   const files = [...(file.files || [])]; if (!files.length) return toast("Bitte Dateien auswählen.");
   try {
     const json = files.find((f) => /\.json$/i.test(f.name));
-    const mds = files.filter((f) => /\.(md|markdown|txt)$/i.test(f.name) && !/^readme/i.test(f.name) && !/liesmich/i.test(f.name));
-    const pics = files.filter((f) => IMG_RE.test(f.name.split("/").pop()));
+    const base = (f) => f.name.split("/").pop();
+    const catFile = files.find((f) => /^aufgaben.*\.(md|markdown|txt)$/i.test(base(f)));
+    const portFile = files.find((f) => PORTRAIT_RE.test(base(f)));
+    const mds = files.filter((f) => /\.(md|markdown|txt)$/i.test(f.name) && !/^readme/i.test(base(f)) && !/liesmich/i.test(f.name) && f !== catFile);
+    const pics = files.filter((f) => f !== portFile && IMG_RE.test(base(f)));
     let days = null;
     if (json) days = validateContent(JSON.parse(await json.text()));
     else if (mds.length) {
@@ -895,8 +989,10 @@ async function importContent(file) {
       for (const f of mds) list.push(parseDayMd(await f.text(), f.name));
       days = validateContent({ days: list });
     }
-    if (!days && !pics.length) throw new Error("keine passenden Dateien (tag-*.md, 01.jpg …)");
-    if (!days && !S.content) throw new Error("zuerst die Tagesdateien importieren");
+    let cat = null; if (catFile) cat = parseCatalog(await catFile.text());
+    if (!days && !pics.length && !cat && !portFile) throw new Error("keine passenden Dateien (tag-*.md, aufgaben.md, 01.jpg, portrait.jpg …)");
+    if (!days && !S.content && (pics.length || portFile)) throw new Error("zuerst die Tagesdateien importieren");
+    if (cat) S.catalog = cat;
     if (days) {
       S.content = { year: CONFIG.year, days };
       for (const d of Object.keys(days)) {
@@ -913,8 +1009,17 @@ async function importContent(file) {
       try { S.images[d] = await processImage(f); okPics++; }
       catch (e) { failed.push(f.name.split("/").pop() + ": " + e.message); }
     }
-    S.daykeysFor = null; S.contentImportedAt = Date.now(); await save();
-    toast((days ? Object.keys(days).length + " Tage" : "") + (days && okPics ? " und " : "") + (okPics ? okPics + (okPics === 1 ? " Bild" : " Bilder") : "") + " importiert ✨", 4000);
+    if (portFile) {
+      try {
+        const p = await processPortrait(portFile);
+        if (!S.ck.portrait) { S.ck.portrait = b64u(rand(32)); S.ck.portraitSalt = b64u(rand(16)); }
+        S.portrait = p;
+      } catch (e) { failed.push(base(portFile) + ": " + e.message); }
+    }
+    if (days) S.daykeysFor = null;
+    S.contentImportedAt = Date.now(); await save();
+    const parts = [days ? Object.keys(days).length + " Tage" : "", okPics ? okPics + (okPics === 1 ? " Bild" : " Bilder") : "", cat ? cat.n3 + cat.n2 + " Aufgaben" : "", portFile && S.portrait && S.portrait.name === base(portFile) ? "Puzzle-Bild" : ""].filter(Boolean);
+    toast(parts.join(", ") + " importiert ✨", 4000);
     let closeF; if (failed.length) closeF = sheet(h("h3", {}, failed.length + (failed.length === 1 ? " Bild" : " Bilder") + " nicht übernommen"),
       h("p", { class: "small muted" }, "Alles andere ist importiert. Diese Dateien bitte prüfen (am besten als JPG speichern) und erneut laden:"),
       h("ul", { class: "small" }, ...failed.map((x) => h("li", {}, x))),
@@ -960,9 +1065,9 @@ async function loadFromRepo(btn) {
   try {
     const base = `/repos/${S.gh.owner}/${S.gh.repo}/contents`;
     const root = await gh(base);
-    const mds = root.filter((f) => f.type === "file" && /^tag-\d{1,2}\.md$/i.test(f.name));
+    const mds = root.filter((f) => f.type === "file" && (/^tag-\d{1,2}\.md$/i.test(f.name) || /^aufgaben\.md$/i.test(f.name)));
     let pics = [];
-    try { pics = (await gh(base + "/bilder")).filter((f) => f.type === "file" && IMG_RE.test(f.name)); }
+    try { pics = (await gh(base + "/bilder")).filter((f) => f.type === "file" && (IMG_RE.test(f.name) || PORTRAIT_RE.test(f.name))); }
     catch (e) { if (e.status !== 404) throw e; }
     if (!mds.length && !pics.length) throw new Error("Keine tag-*.md und keine Bilder im Repo gefunden.");
     const files = []; let n = 0; const all = [...mds, ...pics];
@@ -986,7 +1091,7 @@ async function buildContent() {
   for (const [d, c] of Object.entries(S.content.days)) {
     const solution = { salt: S.salts[d], hash: await solutionHash(S.salts[d], c.solution) };
     const letter = CONFIG.env === "test" && /\n\s*\n/.test(c.letter)
-      ? c.letter + "\n\n— TEST —\nVersteck: " + (c.hiding || "–") + "\nLösungswort: " + c.solution
+      ? c.letter + "\n\n— TEST —\nVersteck: " + (c.hiding || "–") + "\nLösungswort: " + c.solution + (c.tips || []).map((t, i) => "\nTipp " + (i + 1) + ": " + (t || "–")).join("")
       : c.letter;
     const img = S.images && S.images[d];
     out.days[d] = {
@@ -997,9 +1102,41 @@ async function buildContent() {
       tips: await Promise.all([1, 2, 3].map((l) => aesSeal(unb64u(S.ck.tip[d + "-" + l]), c.tips[l - 1]))),
     };
   }
+  if (S.catalog) {
+    out.cat = {};
+    for (const L of [1, 2, 3, 4]) {
+      const k = S.ck.day[LEVEL_START[L]]; if (!k) continue;
+      out.cat[L] = await aesSeal(unb64u(k), { t3: S.catalog.t3[L], t2: S.catalog.t2[L] });
+    }
+  }
+  if (S.portrait && S.ck.portrait) {
+    const words = []; for (let d = 1; d <= 24; d++) words.push((S.content.days[d] || {}).solution || "");
+    const tiles = {};
+    for (const [d, c] of Object.entries(S.content.days)) {
+      const p = S.portrait.pos[Number(d) - 1];
+      tiles[d] = { p, box: await aesSeal(await tileKey(c.solution, S.salts[d]), S.portrait.tiles[p]) };
+    }
+    out.portrait = { cols: 4, rows: 6, kid: await kidOf(S.ck.portrait), w: S.portrait.w, h: S.portrait.h, salt: S.ck.portraitSalt,
+      wrapAll: words.every(Boolean) ? await aesSeal(await allKey(words, S.ck.portraitSalt), S.ck.portrait) : null, tiles };
+  }
   download("content.enc", JSON.stringify(out));
   S.contentBuiltAt = Date.now(); await save(); render();
   toast("content.enc erstellt. Bitte ins Repo neben index.html legen.", 5000);
+}
+
+async function buildPortrait() {
+  if (!S.portrait) return;
+  const box = await aesSealBytes(unb64u(S.ck.portrait), unb64u(S.portrait.full));
+  download("portrait.enc", JSON.stringify({ v: 1, env: CONFIG.env, kid: await kidOf(S.ck.portrait), w: S.portrait.w, h: S.portrait.h, ...box }));
+  S.portraitBuiltAt = Date.now(); await save(); render();
+  toast("portrait.enc erstellt. Bitte ebenfalls ins Repo neben index.html legen.", 5000);
+}
+async function releasePortrait() {
+  const close = sheet(h("h3", {}, "Puzzle-Bild freigeben?"),
+    h("p", { class: "small muted" }, "Sie bekommt das ganze Bild sofort, auch wenn noch Teile fehlen, und kann es in voller Auflösung speichern."),
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { onclick: async () => { close(); S.portraitReleased = Date.now(); await queue({ type: "portrait", key: S.ck.portrait }); toast("Freigegeben ✨"); render(); } }, "Freigeben"),
+      h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
 }
 
 async function uploadDaykeys(silent) {
@@ -1118,7 +1255,10 @@ async function sendSnapshot(silent) {
     absent = { on: true, from: S.absent.from, to: S.absent.to, tasks: S.absent.tasks, keys };
   }
   const vouchers = Object.values(S.vouchers).map((v) => ({ id: v.id, day: v.day, level: v.level, text: v.text, status: v.status, note: v.note || "", ts: v.ts }));
-  await queue({ type: "snapshot", tipKeys, found: S.found, vouchers, absent, absentUsed: S.absentUsed });
+  const words = {};
+  for (const [d, f] of Object.entries(S.found)) if (f && f.via === "wort" && S.content && S.content.days[d]) words[d] = normalizeWord(S.content.days[d].solution);
+  const wishes = Object.values(S.wishes).map((w) => ({ id: w.id, text: w.text, ts: w.ts, status: w.status, note: w.note || "" }));
+  await queue({ type: "snapshot", tipKeys, found: S.found, vouchers, absent, absentUsed: S.absentUsed, words, wishes, portraitKey: S.portraitReleased ? S.ck.portrait : null });
   if (!silent) toast("Stand gesendet ✨");
 }
 
@@ -1207,6 +1347,7 @@ function handle(msg) {
   }
   if (msg.type === "withdraw") { const o = S.offers[msg.offerId]; if (o && (o.status === "open" || o.status === "counter")) o.status = "withdrawn"; return 0; }
   if (msg.type === "found") { S.found[msg.day] = { via: msg.via, ts: Date.now() }; return 0; }
+  if (msg.type === "wish") { if (S.wishes[msg.id]) return 0; S.wishes[msg.id] = { id: msg.id, text: msg.text, ts: msg.ts || Date.now(), status: "offen" }; return 1; }
   return 0;
 }
 
