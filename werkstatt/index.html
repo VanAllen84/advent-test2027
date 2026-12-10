@@ -494,7 +494,7 @@ function applyMarks() {
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m5-6";
+const APP_VERSION = "m5-7";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -842,7 +842,7 @@ function viewDays() {
       c ? h("dl", { class: "kv", style: "margin-top:.5rem" }, h("dt", {}, "Versteck"), h("dd", {}, c.hiding || "–"), h("dt", {}, "Wort"), h("dd", {}, c.solution || "–")) : "",
       c ? h("div", { class: "row", style: "margin-top:.5rem" },
         S.her && next && !S.found[d] ? h("button", { class: "quiet", onclick: () => grantTip(d, next) }, "Frei-Tipp " + next + " gewähren") : "",
-        h("button", { class: "quiet", onclick: async () => { if (S.hidden[d]) delete S.hidden[d]; else S.hidden[d] = Date.now(); await save(); render(); } }, S.hidden[d] ? "Versteckt zurücksetzen" : "Als versteckt markieren")) : ""));
+        h("button", { class: "quiet", onclick: async () => { if (S.hidden[d]) delete S.hidden[d]; else S.hidden[d] = Date.now(); await save(); render(); pushReminder().then(save); } }, S.hidden[d] ? "Versteckt zurücksetzen" : "Als versteckt markieren")) : ""));
   }
   return wrap;
 }
