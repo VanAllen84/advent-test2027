@@ -1,6 +1,6 @@
 // Advent 2027 · Service Worker (Editor)
 // VERSION bei jeder Änderung hochzählen!
-const VERSION = "m5-4";
+const VERSION = "m5-5";
 const PREFIX = "advent27-ed-" + new URL(self.registration.scope).pathname + "|"; // je Repo getrennt (TEST und LIVE teilen sich die Herkunft)
 const CACHE = PREFIX + VERSION;
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
@@ -37,7 +37,7 @@ self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   e.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const c of all) if (c.url.startsWith(self.registration.scope)) { await c.focus(); return; }
-    await self.clients.openWindow(self.registration.scope);
+    for (const c of all) if (c.url.startsWith(self.registration.scope)) { await c.focus(); c.postMessage({ type: "push-open" }); return; }
+    await self.clients.openWindow(self.registration.scope + "?n=1");
   })());
 });

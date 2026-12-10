@@ -120,6 +120,14 @@ html, body, button, input, a { touch-action: manipulation; }           /* kein D
 .code { font-family: ui-monospace, monospace; font-size: .78rem; word-break: break-all; background: var(--surface2); padding: .6rem; border-radius: 8px; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: .2rem .9rem; font-size: .92rem; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+/* ---- m5-5: Neuigkeiten ---- */
+.isnew { position: relative; animation: newglow 1.6s ease-in-out 3; border-color: var(--gold) !important; }
+@keyframes newglow { 0%, 100% { box-shadow: 0 0 0 0 #e8c98a00; } 50% { box-shadow: 0 0 0 2px #e8c98a, 0 0 24px #e8c98a66; } }
+.newtag { display: inline-block; font: 700 .62rem var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--bg); background: var(--glow);
+  border-radius: 999px; padding: .12rem .45rem; margin: 0 .45rem .3rem 0; vertical-align: middle; }
+.newsbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-b) + 18px); z-index: 46; white-space: nowrap;
+  background: var(--gold); color: var(--bg); border: 0; border-radius: 999px; padding: .55rem 1rem; font: 600 .88rem var(--sans); box-shadow: 0 8px 24px #0008; min-height: 0; }
+@media (prefers-reduced-motion: reduce) { .isnew { animation: none; box-shadow: 0 0 0 2px var(--gold); } }
 /* ---- m5-4: Eingang ---- */
 .ihead { display: flex; align-items: center; justify-content: space-between; margin: .2rem 0 .6rem; }
 .ihead h3 { margin: 0; }
@@ -443,10 +451,47 @@ const levelOf = (d) => (d <= 6 ? 1 : d <= 12 ? 2 : d <= 18 ? 3 : 4);
 const tileKey = (word, saltB64) => deriveKey("tile|" + normalizeWord(word), unb64u(saltB64), 60000);
 const allKey = (words, saltB64) => deriveKey("all|" + words.map(normalizeWord).join("|"), unb64u(saltB64), 60000);
 
+// ===== m5-5: Neuigkeiten – gezielt hinspringen und hervorheben =====
+// NEWS: in dieser Sitzung angekommene Neuigkeiten {key, label, prio, ...ziel}; S.newMarks: noch nicht gesehene Stellen (data-nk)
+const NEWS = [];
+let pushOpen = (() => {
+  try { const u = new URL(location.href); if (u.searchParams.get("n") !== "1") return false;
+    u.searchParams.delete("n"); history.replaceState(null, "", u.pathname + u.search + u.hash); return true; } catch { return false; }
+})();
+let onPushOpen = null;
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
+  if (e.data && e.data.type === "push-open") { pushOpen = true; if (onPushOpen) onPushOpen(); }
+});
+function newsAdd(it) {
+  if (!S) return; S.newMarks = S.newMarks || {}; S.newMarks[it.key] = Date.now();
+  const i = NEWS.findIndex((x) => x.key === it.key); if (i >= 0) NEWS.splice(i, 1);
+  NEWS.push(it); NEWS.sort((a, b) => b.prio - a.prio);
+}
+let markScrollKey = null;
+function applyMarks() {
+  setTimeout(() => {
+    const marks = (S && S.newMarks) || {}; let any = false; const want = markScrollKey; markScrollKey = null;
+    document.querySelectorAll("[data-nk]").forEach((el) => {
+      const k = el.dataset.nk;
+      if (marks[k]) {
+        el.classList.add("isnew"); if (el.tagName === "DETAILS") el.open = true;
+        for (let p = el.parentElement && el.parentElement.closest("details"); p; p = p.parentElement && p.parentElement.closest("details")) p.open = true;
+        const host = el.tagName === "DETAILS" ? el.querySelector("summary") || el : el.querySelector(":scope > .body") || el;
+        if (!host.querySelector(":scope > .newtag")) host.prepend(h("span", { class: "newtag" }, "neu"));
+        delete marks[k]; any = true;
+        const i = NEWS.findIndex((x) => x.key === k); if (i >= 0) NEWS.splice(i, 1);
+      }
+      if (want && k === want) el.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "center" });
+    });
+    if (any) save();
+    if (typeof renderNewsbar === "function") renderNewsbar();
+  }, 60);
+}
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m5-4";
+const APP_VERSION = "m5-5";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -481,7 +526,17 @@ function show(...nodes) {
   const y = window.scrollY;
   document.getElementById("app").replaceChildren(...nodes);
   window.scrollTo(0, tab === lastTab ? y : 0); lastTab = tab;
+  if (S) applyMarks();
 }
+function goNews(it) { markScrollKey = it.key; tab = it.tab; render(); }
+function renderNewsbar() {
+  document.querySelectorAll(".newsbar").forEach((x) => x.remove());
+  if (!S || !NEWS.length) return;
+  const n = NEWS.length;
+  document.body.append(h("button", { class: "newsbar", onclick: () => goNews(NEWS[0]) }, n === 1 ? "Noch etwas Neues ›" : n + " weitere Neuigkeiten ›"));
+}
+async function routePush() { if (!S || !pushOpen) return; await sync(true); pushOpen = false; if (NEWS.length) goNews(NEWS[0]); }
+onPushOpen = () => { routePush(); };
 function sheet(...nodes) {
   const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } },
     h("div", { class: "sheet", role: "dialog" }, h("button", { class: "sheet-close", "aria-label": "Schließen", onclick: () => bg.remove() }, "✕"), ...nodes));
@@ -589,6 +644,7 @@ async function enterMain(startTab) {
   render();
   await sync(true);
   startPolling();
+  if (pushOpen) { pushOpen = false; if (NEWS.length) goNews(NEWS[0]); }
 }
 const openOffers = () => Object.values(S.offers).filter((o) => o.status === "open").sort((a, b) => a.ts - b.ts);
 const swapRequests = () => Object.values(S.vouchers).filter((v) => v.swap && v.status === "offen");
@@ -618,13 +674,13 @@ function viewInbox() {
   if (!S.her) todo.append(h("p", { class: "calm" }, "Noch keine Verbindung zu ihrer App. Siehe „Verbindung“."));
   else if (!open.length && !swaps.length && !wishes.length) todo.append(h("p", { class: "calm" }, "Gerade ist nichts zu entscheiden. ✨"));
   for (const v of swaps) {
-    todo.append(h("div", { class: "card" },
+    todo.append(h("div", { class: "card", "data-nk": "swap-" + v.id },
       h("div", { class: "row" }, h("span", { class: "pill wait" }, "Tauschwunsch"), h("span", { class: "small muted" }, `Tag ${v.day} · Tipp ${v.level}`)),
       h("p", { class: "small muted" }, "Bisher: „" + v.text + "“"), h("p", { class: "quote" }, "Neu: „" + v.swap + "“"),
       h("div", { class: "row" }, h("button", { onclick: () => decideSwap(v, true) }, "Tausch annehmen"), h("button", { class: "quiet", onclick: () => decideSwap(v, false) }, "Ablehnen"))));
   }
   for (const o of open) {
-    todo.append(h("div", { class: "card" },
+    todo.append(h("div", { class: "card", "data-nk": "offer-" + o.offerId },
       h("div", { class: "row" }, h("span", { class: "pill wait" }, `Tag ${o.day} · Tipp ${o.level}`), o.kind === "freitipp" ? h("span", { class: "pill" }, "Frei-Tipp") : "", o.edited ? h("span", { class: "pill" }, "✎ angepasst") : "", h("span", { class: "small muted" }, fmt(o.received || o.ts))),
       h("p", { class: "quote" }, "„" + o.text + "“"),
       h("div", { class: "row" },
@@ -633,7 +689,7 @@ function viewInbox() {
         h("button", { class: "quiet", onclick: () => decide(o, "reject") }, "Ablehnen"))));
   }
   for (const w of wishes) {
-    todo.append(h("div", { class: "card" },
+    todo.append(h("div", { class: "card", "data-nk": "wish-" + w.id },
       h("div", { class: "row" }, h("span", { class: "pill wait" }, "⭐ Wunsch"), h("span", { class: "small muted" }, fmt(w.ts))),
       h("p", { class: "quote" }, "„" + w.text + "“"),
       h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => wishDone(w) }, "Erfüllt ✓"))));
@@ -682,7 +738,7 @@ function history() {
   const block = (d, openIt) => {
     const evs = by[d].sort((a, b) => b.ts - a.ts);
     const f = S.found[d]; const title = S.content && S.content.days[d] ? S.content.days[d].title : "";
-    return h("details", { class: "dayblock", open: openIt },
+    return h("details", { class: "dayblock", open: openIt, "data-nk": "day-" + d },
       h("summary", {}, h("span", { class: "t" }, "Tag " + d + (title ? " · " + title : "")), h("span", { class: "f" }, f ? "gefunden ✓" + (f.via === "wort" ? " (Wort)" : "") : evs.length + (evs.length === 1 ? " Eintrag" : " Einträge"))),
       ...evs.map((e) => h("div", { class: "ev" }, h("span", { class: "ic " + e.ic[1] }, e.ic[0]),
         h("div", { class: "tx" }, h("div", { class: "meta" }, e.meta + (e.ts ? " · " + fmt(e.ts) : "")),
@@ -797,7 +853,7 @@ function viewVouchersList() {
     closed ? h("p", { class: "card small" }, "Ab 1. Februar gelten offene Gutscheine als erlassen.") : nOpen ? h("p", {}, h("span", { class: "pill wait" }, nOpen === 1 ? "1 Gutschein offen" : nOpen + " Gutscheine offen")) : "",
     ...list.map((v) => {
       const st = closed && v.status === "offen" ? "erlassen" : v.status;
-      return h("div", { class: "card" },
+      return h("div", { class: "card", "data-nk": "v-" + v.id },
         h("div", { class: "row" }, h("span", { class: "pill " + (st === "offen" ? "wait" : "ok") }, st), h("span", { class: "small muted" }, `Tag ${v.day} · Tipp ${v.level}`)),
         h("p", { class: "quote" }, "„" + v.text + "“"),
         v.swap ? h("p", { class: "small" }, h("span", { class: "pill wait" }, "Tauschwunsch"), " „" + v.swap + "“ (siehe Eingang)") : "",
@@ -1463,6 +1519,7 @@ function handle(msg) {
     if (S.offers[msg.offerId]) return 0;
     const auto = !!msg.autoAccepted && S.absent && (msg.kind === "abwesend" || msg.kind === "freiwunsch");
     S.offers[msg.offerId] = { offerId: msg.offerId, day: msg.day, level: msg.level, kind: msg.kind, text: msg.text, edited: !!msg.edited, ts: msg.ts, received: Date.now(), status: auto ? "accepted" : "open", auto };
+    newsAdd(auto ? { key: "day-" + msg.day, label: "Tag " + msg.day, prio: 1, tab: "inbox" } : { key: "offer-" + msg.offerId, label: "Angebot", prio: 3, tab: "inbox" });
     if (auto) {
       S.unlocked[msg.day + "-" + msg.level] = true;
       S.vouchers[msg.offerId] = { id: msg.offerId, day: msg.day, level: msg.level, text: msg.text, status: "offen", ts: Date.now() };
@@ -1474,19 +1531,20 @@ function handle(msg) {
     const o = S.offers[msg.offerId];
     if (!o || o.status !== "counter") return 0;
     o.status = "accepted"; o.text = o.counterText || msg.text; o.viaCounter = true;
+    newsAdd({ key: "day-" + o.day, label: "Gegenangebot angenommen", prio: 2, tab: "inbox" });
     S.unlocked[o.day + "-" + o.level] = true;
     S.vouchers[o.offerId] = { id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() };
     return 1;
   }
   if (msg.type === "voucher") {
     const v = S.vouchers[msg.id]; if (!v) return 0;
-    if (msg.action === "redeemed") v.status = "eingelöst";
-    if (msg.action === "swap-request" && v.status === "offen") { v.swap = msg.text; return 1; }
+    if (msg.action === "redeemed") { v.status = "eingelöst"; newsAdd({ key: "v-" + v.id, label: "Gutschein eingelöst", prio: 1, tab: "vouchers" }); }
+    if (msg.action === "swap-request" && v.status === "offen") { v.swap = msg.text; newsAdd({ key: "swap-" + v.id, label: "Tauschwunsch", prio: 3, tab: "inbox" }); return 1; }
     return 0;
   }
   if (msg.type === "withdraw") { const o = S.offers[msg.offerId]; if (o && (o.status === "open" || o.status === "counter")) o.status = "withdrawn"; return 0; }
-  if (msg.type === "found") { S.found[msg.day] = { via: msg.via, ts: Date.now() }; return 0; }
-  if (msg.type === "wish") { if (S.wishes[msg.id]) return 0; S.wishes[msg.id] = { id: msg.id, text: msg.text, ts: msg.ts || Date.now(), status: "offen" }; return 1; }
+  if (msg.type === "found") { S.found[msg.day] = { via: msg.via, ts: Date.now() }; newsAdd({ key: "day-" + msg.day, label: "Tag " + msg.day + " gefunden", prio: 2, tab: "inbox" }); return 0; }
+  if (msg.type === "wish") { if (S.wishes[msg.id]) return 0; S.wishes[msg.id] = { id: msg.id, text: msg.text, ts: msg.ts || Date.now(), status: "offen" }; newsAdd({ key: "wish-" + msg.id, label: "Wunsch", prio: 3, tab: "inbox" }); return 1; }
   return 0;
 }
 

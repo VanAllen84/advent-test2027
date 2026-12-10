@@ -269,6 +269,17 @@ body.tabs-on .offline { bottom: calc(var(--safe-b) + 78px); }
 @keyframes tilein { from { transform: scale(2.2); opacity: 0; box-shadow: 0 0 40px #e8c98a; } to { transform: none; opacity: 1; } }
 .reward h2 { margin: .4rem 0; }
 @media (prefers-reduced-motion: reduce) { .reward .bigstar, .reward .puzzle img.new, .door.tileface { animation: none; } }
+/* ---- m5-5: Neuigkeiten ---- */
+.isnew { position: relative; animation: newglow 1.6s ease-in-out 3; border-color: var(--gold) !important; }
+@keyframes newglow { 0%, 100% { box-shadow: 0 0 0 0 #e8c98a00; } 50% { box-shadow: 0 0 0 2px #e8c98a, 0 0 24px #e8c98a66; } }
+.newtag { display: inline-block; font: 700 .62rem var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--bg); background: var(--glow);
+  border-radius: 999px; padding: .12rem .45rem; margin: 0 .45rem .3rem 0; vertical-align: middle; }
+.newsbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-b) + 82px); z-index: 46; white-space: nowrap;
+  background: var(--gold); color: var(--bg); border: 0; border-radius: 999px; padding: .55rem 1rem; font: 600 .88rem var(--sans); box-shadow: 0 8px 24px #0008; min-height: 0; }
+.newsline { display: flex; align-items: center; justify-content: space-between; gap: .6rem; border: 1px solid var(--gold); border-radius: var(--radius);
+  padding: .6rem .8rem; margin: 0 0 1rem; background: #c9a45c14; font-size: .9rem; }
+.newsline button { min-height: 34px; padding: .2rem .8rem; font-size: .84rem; flex: none; }
+@media (prefers-reduced-motion: reduce) { .isnew { animation: none; box-shadow: 0 0 0 2px var(--gold); } }
 .sample { font-family: var(--serif); line-height: 1.7; } html[data-fs="1"] .sample { font-size: 1.2rem; } html[data-fs="2"] .sample { font-size: 1.34rem; }
 </style>
 </head>
@@ -572,10 +583,47 @@ const levelOf = (d) => (d <= 6 ? 1 : d <= 12 ? 2 : d <= 18 ? 3 : 4);
 const tileKey = (word, saltB64) => deriveKey("tile|" + normalizeWord(word), unb64u(saltB64), 60000);
 const allKey = (words, saltB64) => deriveKey("all|" + words.map(normalizeWord).join("|"), unb64u(saltB64), 60000);
 
+// ===== m5-5: Neuigkeiten – gezielt hinspringen und hervorheben =====
+// NEWS: in dieser Sitzung angekommene Neuigkeiten {key, label, prio, ...ziel}; S.newMarks: noch nicht gesehene Stellen (data-nk)
+const NEWS = [];
+let pushOpen = (() => {
+  try { const u = new URL(location.href); if (u.searchParams.get("n") !== "1") return false;
+    u.searchParams.delete("n"); history.replaceState(null, "", u.pathname + u.search + u.hash); return true; } catch { return false; }
+})();
+let onPushOpen = null;
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
+  if (e.data && e.data.type === "push-open") { pushOpen = true; if (onPushOpen) onPushOpen(); }
+});
+function newsAdd(it) {
+  if (!S) return; S.newMarks = S.newMarks || {}; S.newMarks[it.key] = Date.now();
+  const i = NEWS.findIndex((x) => x.key === it.key); if (i >= 0) NEWS.splice(i, 1);
+  NEWS.push(it); NEWS.sort((a, b) => b.prio - a.prio);
+}
+let markScrollKey = null;
+function applyMarks() {
+  setTimeout(() => {
+    const marks = (S && S.newMarks) || {}; let any = false; const want = markScrollKey; markScrollKey = null;
+    document.querySelectorAll("[data-nk]").forEach((el) => {
+      const k = el.dataset.nk;
+      if (marks[k]) {
+        el.classList.add("isnew"); if (el.tagName === "DETAILS") el.open = true;
+        for (let p = el.parentElement && el.parentElement.closest("details"); p; p = p.parentElement && p.parentElement.closest("details")) p.open = true;
+        const host = el.tagName === "DETAILS" ? el.querySelector("summary") || el : el.querySelector(":scope > .body") || el;
+        if (!host.querySelector(":scope > .newtag")) host.prepend(h("span", { class: "newtag" }, "neu"));
+        delete marks[k]; any = true;
+        const i = NEWS.findIndex((x) => x.key === k); if (i >= 0) NEWS.splice(i, 1);
+      }
+      if (want && k === want) el.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "center" });
+    });
+    if (any) save();
+    if (typeof renderNewsbar === "function") renderNewsbar();
+  }, 60);
+}
+
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m5-4";
+const APP_VERSION = "m5-5";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const WISH_EX = [ // ✎ Beispiele für Wünsche, von zart (Woche 1) bis mutig (Woche 4)
   "Frühstück ans Bett am Sonntag",
@@ -650,6 +698,7 @@ function show(...nodes) {
   window.scrollTo(0, key === lastViewKey ? y : key === "calendar:" ? (scrollMemo[key] || 0) : 0);
   lastViewKey = key;
   updateTabbar();
+  if (S && S.status === "active") applyMarks();
 }
 function sheet(...nodes) {
   const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } },
@@ -880,6 +929,7 @@ async function enterMain() {
   if (!S.wizardDone) return showWizard(0);
   showCalendar();
   startSnow();
+  if (pushOpen) { pushOpen = false; if (NEWS.length) goNews(NEWS[0]); }
 }
 
 async function loadContent() {
@@ -935,6 +985,7 @@ function showCalendar() {
     readOnly() ? h("p", { class: "card small" }, "Der Kalender ist jetzt im Lesemodus. Alle Briefe kannst du weiterhin lesen. ✨") : "",
     absentActive() && !readOnly() ? h("p", { class: "card small" }, "Dein Verehrer ist gerade unterwegs. Tipps gibt es in dieser Zeit sofort. ✨") : "",
     todayLine(today),
+    newsLine(),
     progressCard(),
     P ? h("div", { class: "grid-head" }, h("button", { class: "ghost", onclick: () => { try { localStorage.setItem("advent27-pv", puzzleView ? "0" : "1"); } catch {} Sound.play("rustle"); showCalendar(); } },
       puzzleView ? "Türchen zeigen" : "🧩 Puzzle zeigen")) : "",
@@ -1108,7 +1159,7 @@ window.addEventListener("scroll", barScroll, { passive: true });
 async function tipRow(d, l, c) {
   const k = d + "-" + l;
   const text = await tipText(d, l).catch(() => null);
-  const row = h("div", { class: "tip" + (text ? " done" : "") }, h("div", { class: "n" }, String(l)));
+  const row = h("div", { class: "tip" + (text ? " done" : ""), "data-nk": "tip-" + k }, h("div", { class: "n" }, String(l)));
   const body = h("div", { class: "body" });
   row.append(body);
   if (text) {
@@ -1364,9 +1415,38 @@ async function sync(silent) {
   (Object.values(S.offers).some((o) => o.status === "open") || S.vouchers.some((v) => v.swapPending)) ? startPolling() : stopPolling();
 }
 
+const newsTip = (d, l, label) => newsAdd({ key: "tip-" + d + "-" + l, label, prio: 3, view: "day", day: Number(d) });
+function goNews(it) {
+  markScrollKey = it.key;
+  if (it.view === "day") { if (!hasDay(it.day)) return showCalendar(); return goDay(it.day); }
+  if (it.view === "stars") return showStars();
+  if (it.view === "vouchers") return showVouchers();
+  showCalendar();
+}
+function renderNewsbar() {
+  document.querySelectorAll(".newsbar").forEach((x) => x.remove());
+  if (!S || S.status !== "active" || !TAB_VIEWS.includes(current.view) || current.view === "calendar" || !NEWS.length) return;
+  const n = NEWS.length;
+  document.body.append(h("button", { class: "newsbar", onclick: () => goNews(NEWS[0]) }, n === 1 ? "Noch etwas Neues ›" : n + " weitere Neuigkeiten ›")); // ✎
+}
+function newsLine() {
+  if (!NEWS.length) return "";
+  const top = NEWS[0];
+  return h("div", { class: "newsline" }, h("span", {}, "Neu seit deinem letzten Besuch: " + top.label + (NEWS.length > 1 ? " (+" + (NEWS.length - 1) + ")" : "")), // ✎
+    h("button", { onclick: () => goNews(top) }, "Ansehen"));
+}
+async function routePush() {
+  if (!pushOpen || !S || S.status !== "active" || !TAB_VIEWS.includes(current.view)) return;
+  await sync(true);
+  pushOpen = false;
+  if (NEWS.length) goNews(NEWS[0]);
+}
+onPushOpen = () => { routePush(); };
+
 function handle(msg) {
   if (msg.type === "grant") {
     const k = msg.day + "-" + msg.level; S.tipKeys[k] = msg.tipKey; if (msg.note) S.grantNotes[k] = msg.note;
+    newsTip(msg.day, msg.level, "ein Frei-Tipp für Tag " + msg.day);
     toast(`Ein Frei-Tipp für Tag ${msg.day} ✨`); return;
   }
   if (msg.type === "absentOn") {
@@ -1377,6 +1457,7 @@ function handle(msg) {
   if (msg.type === "absentOff") { if (S.absent) S.absent.on = false; return; }
   if (msg.type === "voucher") {
     const v = S.vouchers.find((x) => x.id === msg.id); if (!v) return;
+    newsAdd({ key: "v-" + v.id, label: "deine Schatzkiste", prio: 1, view: "vouchers" });
     if (msg.action === "waived") { v.status = "erlassen"; v.note = msg.note || ""; toast("Ein Gutschein geht aufs Haus ✨"); }
     if (msg.action === "redeemed") v.status = "eingelöst";
     if (msg.action === "swap-accept") { v.text = msg.text || v.text; v.swapPending = null; v.note = msg.note || ""; toast("Dein Tausch ist angenommen ✨"); }
@@ -1385,10 +1466,10 @@ function handle(msg) {
   }
   if (msg.type === "wish") {
     const w = S.wishes.find((x) => x.id === msg.id); if (!w) return;
-    if (msg.action === "done") { w.status = "erfüllt"; w.note = msg.note || ""; S.wishNews = Date.now(); toast("Dein Wunsch ist erfüllt ✨"); }
+    if (msg.action === "done") { w.status = "erfüllt"; w.note = msg.note || ""; S.wishNews = Date.now(); toast("Dein Wunsch ist erfüllt ✨"); newsAdd({ key: "wish-" + w.id, label: "ein Wunsch ist erfüllt", prio: 2, view: "stars" }); }
     return;
   }
-  if (msg.type === "portrait") { S.portraitKey = msg.key; toast("Ein Geschenk wartet auf dich ⭐"); return; }
+  if (msg.type === "portrait") { S.portraitKey = msg.key; toast("Ein Geschenk wartet auf dich ⭐"); newsAdd({ key: "portrait", label: "euer Bild", prio: 2, view: "stars" }); return; }
   if (msg.type === "snapshot") {
     Object.assign(S.words, msg.words || {});
     for (const w of msg.wishes || []) if (!S.wishes.some((x) => x.id === w.id)) S.wishes.push(w);
@@ -1406,7 +1487,9 @@ function handle(msg) {
     S.tipKeys[msg.day + "-" + msg.level] = msg.tipKey;
     if (o) { o.status = "accepted"; o.note = msg.note || ""; if (o.kind !== "freitipp") S.vouchers.push({ id: o.offerId, day: o.day, level: o.level, text: o.text, status: "offen", ts: Date.now() }); }
     toast(`Tipp ${msg.level} für Tag ${msg.day} ist freigeschaltet ✨`);
+    newsTip(msg.day, msg.level, "Tipp " + msg.level + " für Tag " + msg.day);
   } else if (o && o.status === "open") {
+    newsTip(msg.day, msg.level, "eine Antwort zu Tag " + msg.day);
     if (msg.result === "counter") { o.status = "counter"; o.note = msg.note || ""; o.counterText = msg.counterText || ""; o.counterKey = msg.tipKey || null; toast("Du hast eine Antwort auf dein Angebot."); }
     if (msg.result === "reject") { o.status = "rejected"; o.note = msg.note || ""; toast("Du hast eine Antwort auf dein Angebot."); }
   }
@@ -1547,7 +1630,7 @@ async function showStars() {
   if (P) {
     if (S.portraitKey) {
       const img = h("img", { alt: "Euer Bild" });
-      puzzle = h("div", { class: "stack" }, h("div", { class: "puzzle whole" }, img),
+      puzzle = h("div", { class: "stack", "data-nk": "portrait" }, h("div", { class: "puzzle whole" }, img),
         h("button", { onclick: savePortrait }, "Bild in voller Auflösung speichern"));
       // Vorschau aus den Teilen, bis die große Datei da ist
       if (!portraitUrl && Object.keys(S.tiles).length) img.src = await assembled();
@@ -1564,7 +1647,7 @@ async function showStars() {
     }
   }
   const ex = wishExample();
-  const wishList = [...S.wishes].sort((a, b) => b.ts - a.ts).map((w) => h("div", { class: "wish" },
+  const wishList = [...S.wishes].sort((a, b) => b.ts - a.ts).map((w) => h("div", { class: "wish", "data-nk": "wish-" + w.id },
     h("div", { class: "row" }, h("span", { class: "pill " + (w.status === "erfüllt" ? "ok" : "wait") }, w.status === "erfüllt" ? "erfüllt" : "gewünscht")),
     h("p", { class: "quote", style: "font-family:var(--serif);margin:.4rem 0" }, "„" + w.text + "“"), w.note ? h("p", { class: "small note" }, w.note) : ""));
   show(
@@ -1672,7 +1755,7 @@ function showVouchers() {
   const label = (v) => closed && v.status === "offen" ? "erlassen" : v.status;
   const cards = list.map((v) => {
     const st = label(v);
-    const card = h("div", { class: "voucher" + (st !== "offen" ? " done" : "") },
+    const card = h("div", { class: "voucher" + (st !== "offen" ? " done" : ""), "data-nk": "v-" + v.id },
       h("div", { class: "row" }, h("span", { class: "pill " + (st === "offen" ? "wait" : "ok") }, st), h("span", { class: "small muted" }, `Tag ${v.day} · Tipp ${v.level}`)),
       h("p", { class: "quote" }, "„" + v.text + "“"),
       v.note ? h("p", { class: "small note" }, v.note) : "");
