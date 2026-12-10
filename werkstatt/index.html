@@ -424,7 +424,7 @@ const allKey = (words, saltB64) => deriveKey("all|" + words.map(normalizeWord).j
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m5-2";
+const APP_VERSION = "m5-3";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -832,18 +832,27 @@ function viewContent() {
         S.catalog ? h("span", { class: "pill ok" }, (S.catalog.n3 + S.catalog.n2) + " Aufgaben") : h("span", { class: "pill" }, "kein Katalog"), " ",
         S.portrait ? h("span", { class: "pill ok" }, "Puzzle-Bild") : h("span", { class: "pill" }, "kein Puzzle-Bild"), " importiert") : ""),
     h("div", { class: "card stack" },
-      h("h3", {}, "2 · content.enc erstellen"),
-      h("p", { class: "small muted" }, "Verschlüsselte Datei für das Repo (neben index.html). Enthält keine Verstecke und keinen Klartext."),
-      h("button", { disabled: !days, onclick: buildContent }, "content.enc herunterladen"),
-      S.contentBuiltAt ? h("p", { class: "small" }, S.contentBuiltAt >= S.contentImportedAt ? h("span", { class: "pill ok" }, "aktuell") : h("span", { class: "pill wait" }, "⚠ seit dem letzten Import nicht neu erzeugt"), " zuletzt erzeugt: " + fmt(S.contentBuiltAt)) : ""),
+      h("h3", {}, "2 · Veröffentlichen"),
+      h("p", { class: "small muted" }, "Verschlüsselt alles und schickt es in einem Schritt ins App-Repo " + (S.gh && S.gh.owner ? S.gh.owner + "/" : "") + appRepo() + ". Enthält keine Verstecke und keinen Klartext."),
+      S.gh && S.gh.token
+        ? h("button", { disabled: !days || (pubState && ["build", "upload"].includes(pubState.phase)), onclick: publish }, "Veröffentlichen")
+        : h("button", { class: "ghost", onclick: connectRepo }, "Zuerst mit GitHub verbinden"),
+      pubState ? h("p", { class: "small" }, h("span", { class: "pill " + (pubState.phase === "online" ? "ok" : pubState.phase === "error" ? "" : "wait") }, { build: "⏳", upload: "⏳", wait: "⏳", online: "✓", error: "⚠" }[pubState.phase]), " " + pubState.text) : "",
+      !pubState && (S.publishedAt || S.contentBuiltAt) ? (() => { const last = Math.max(S.publishedAt || 0, S.contentBuiltAt || 0); return h("p", { class: "small" },
+        last >= S.contentImportedAt ? h("span", { class: "pill ok" }, "aktuell") : h("span", { class: "pill wait" }, "⚠ seit dem letzten Import nicht veröffentlicht"),
+        S.publishedAt && S.publishedAt >= (S.contentBuiltAt || 0) - 5000 ? " zuletzt veröffentlicht: " + fmt(S.publishedAt) : " zuletzt erzeugt: " + fmt(S.contentBuiltAt)); })() : "",
+      h("details", {}, h("summary", { class: "small muted" }, "Weitere Optionen: Dateien herunterladen"),
+        h("div", { class: "stack", style: "margin-top:.5rem" },
+          h("button", { class: "ghost", disabled: !days, onclick: buildContent }, "content.enc herunterladen"),
+          S.portrait ? h("button", { class: "ghost", onclick: buildPortrait }, "portrait.enc herunterladen") : "",
+          S.contentBuiltAt ? h("p", { class: "small muted" }, "zuletzt erzeugt: " + fmt(S.contentBuiltAt)) : ""))),
     h("div", { class: "card stack" },
       h("h3", {}, "Puzzle-Bild"),
       S.portrait
         ? h("div", { class: "row", style: "align-items:flex-start" }, h("img", { src: S.portrait.preview, alt: "", style: "width:60px;border-radius:6px" }),
             h("p", { class: "small muted", style: "flex:1;margin:0" }, S.portrait.name + " · " + S.portrait.w + " × " + S.portrait.h + " px · Druck bis ca. " + Math.round(S.portrait.w / 150 * 2.54) + " × " + Math.round(S.portrait.h / 150 * 2.54) + " cm"))
         : h("p", { class: "small muted" }, "Lege ein Bild „portrait.jpg“ (Hochformat 2:3) in den Ordner bilder/ des Inhalte-Repos und lade neu."),
-      S.portrait ? h("button", { class: "ghost", onclick: buildPortrait }, "portrait.enc herunterladen") : "",
-      S.portrait && S.portraitBuiltAt ? h("p", { class: "small" }, h("span", { class: "pill ok" }, "erzeugt " + fmt(S.portraitBuiltAt))) : "",
+      S.portrait ? h("p", { class: "small" }, S.portraitPublished === portraitSig() ? h("span", { class: "pill ok" }, "veröffentlicht") : h("span", { class: "pill wait" }, "wird beim nächsten Veröffentlichen mitgeschickt")) : "",
       S.portrait && S.her ? h("button", { class: "quiet", onclick: releasePortrait }, S.portraitReleased ? "Erneut freigeben (freigegeben " + fmt(S.portraitReleased) + ")" : "Ganzes Bild jetzt freigeben") : ""),
     h("div", { class: "card stack" },
       h("h3", {}, "3 · Tagesschlüssel hochladen"),
@@ -1030,33 +1039,42 @@ async function importContent(file) {
 }
 
 // ---------- Laden aus dem privaten Inhalte-Repo (GitHub-API, nur Lesen) ----------
-async function gh(path, raw) {
-  const r = await fetch("https://api.github.com" + path, { cache: "no-store", headers: {
-    Authorization: "Bearer " + S.gh.token, Accept: raw ? "application/vnd.github.raw" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
+async function gh(path, raw, method, body) {
+  const r = await fetch("https://api.github.com" + path, { method: method || "GET", cache: "no-store", body: body ? JSON.stringify(body) : undefined, headers: {
+    Authorization: "Bearer " + S.gh.token, Accept: raw ? "application/vnd.github.raw" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+    ...(body ? { "Content-Type": "application/json" } : {}) } });
   if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
   return raw ? r.blob() : r.json();
 }
 function ghError(e) {
   if (e.status === 401) return "Schlüssel ungültig oder abgelaufen.";
-  if (e.status === 403) return "Kein Zugriff (Rechte des Schlüssels prüfen: Contents → Read-only).";
+  if (e.status === 403) return "Kein Zugriff (Rechte des Schlüssels prüfen: Contents → Read and write).";
+  if (e.status === 409 || e.status === 422) return "GitHub hat den Commit abgelehnt (gleichzeitige Änderung?). Bitte noch einmal versuchen.";
   if (e.status === 404) return "Repo nicht gefunden – Name prüfen und ob der Schlüssel für dieses Repo freigegeben ist.";
   return e instanceof TypeError ? "GitHub nicht erreichbar (Netz?)." : e.message;
 }
+const appRepoDefault = () => decodeURIComponent(location.pathname.split("/").filter(Boolean)[0] || "");
+const appRepo = () => (S.gh && S.gh.appRepo) || appRepoDefault();
 function connectRepo() {
   const repo = h("input", { placeholder: "Repo-Name", value: (S.gh && S.gh.repo) || "advent2027-inhalte", autocomplete: "off" });
+  const arepo = h("input", { placeholder: "App-Repo", value: appRepo(), autocomplete: "off" });
   const tok = h("input", { type: "password", placeholder: "GitHub-Schlüssel (github_pat_…)", autocomplete: "off" });
   const close = sheet(h("h3", {}, "Privates Repo verbinden"),
-    h("p", { class: "small muted" }, "Fine-grained token, nur für dieses Repo, nur „Contents: Read-only“. Er wird nur hier gespeichert, verschlüsselt mit deiner PIN, und ist nicht im Backup enthalten."),
-    repo, h("div", { style: "height:.5rem" }), tok,
+    h("p", { class: "small muted" }, "Fine-grained token, nur für das Inhalte-Repo und das App-Repo, „Contents: Read and write“. Er wird nur hier gespeichert, verschlüsselt mit deiner PIN, und ist nicht im Backup enthalten."),
+    h("label", {}, "Inhalte-Repo (lesen)"), repo, h("label", {}, "App-Repo (veröffentlichen)"), arepo, h("div", { style: "height:.5rem" }), tok,
     h("div", { class: "row", style: "margin-top:1rem" },
       h("button", { onclick: async (e) => {
         const t = tok.value.trim() || (S.gh && S.gh.token); if (!t) return toast("Bitte den Schlüssel einfügen.");
-        const btn = e.currentTarget, prev = S.gh; S.gh = { repo: repo.value.trim(), token: t };
+        const btn = e.currentTarget, prev = S.gh; S.gh = { repo: repo.value.trim(), appRepo: arepo.value.trim() || appRepoDefault(), token: t, loadedAt: prev && prev.loadedAt };
         btn.disabled = true;
         try {
           S.gh.owner = (await gh("/user")).login;
           await gh(`/repos/${S.gh.owner}/${S.gh.repo}`);
-          await save(); close(); render(); toast("Verbunden ✨");
+          let canWrite = false;
+          try { const a = await gh(`/repos/${S.gh.owner}/${S.gh.appRepo}`); canWrite = !!(a.permissions && a.permissions.push); } catch {}
+          S.gh.canWrite = canWrite;
+          await save(); close(); render();
+          toast(canWrite ? "Verbunden ✨ Laden und Veröffentlichen sind bereit." : "Verbunden ✨ Laden geht. Zum Veröffentlichen fehlt das Schreibrecht auf " + S.gh.appRepo + ".", 6000);
         } catch (err) { S.gh = prev; btn.disabled = false; toast(ghError(err), 6000); }
       } }, "Prüfen & speichern"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
 }
@@ -1087,6 +1105,10 @@ async function loadFromRepo(btn) {
 }
 
 async function buildContent() {
+  download("content.enc", await makeContent());
+  toast("content.enc erstellt. Bitte ins Repo neben index.html legen.", 5000);
+}
+async function makeContent() {
   const out = { v: 1, env: CONFIG.env, year: CONFIG.year, generated: new Date().toISOString(), days: {} };
   for (const [d, c] of Object.entries(S.content.days)) {
     const solution = { salt: S.salts[d], hash: await solutionHash(S.salts[d], c.solution) };
@@ -1119,17 +1141,57 @@ async function buildContent() {
     out.portrait = { cols: 4, rows: 6, kid: await kidOf(S.ck.portrait), w: S.portrait.w, h: S.portrait.h, salt: S.ck.portraitSalt,
       wrapAll: words.every(Boolean) ? await aesSeal(await allKey(words, S.ck.portraitSalt), S.ck.portrait) : null, tiles };
   }
-  download("content.enc", JSON.stringify(out));
   S.contentBuiltAt = Date.now(); await save(); render();
-  toast("content.enc erstellt. Bitte ins Repo neben index.html legen.", 5000);
+  return JSON.stringify(out);
 }
-
+async function makePortrait() {
+  const box = await aesSealBytes(unb64u(S.ck.portrait), unb64u(S.portrait.full));
+  S.portraitBuiltAt = Date.now(); await save();
+  return JSON.stringify({ v: 1, env: CONFIG.env, kid: await kidOf(S.ck.portrait), w: S.portrait.w, h: S.portrait.h, ...box });
+}
 async function buildPortrait() {
   if (!S.portrait) return;
-  const box = await aesSealBytes(unb64u(S.ck.portrait), unb64u(S.portrait.full));
-  download("portrait.enc", JSON.stringify({ v: 1, env: CONFIG.env, kid: await kidOf(S.ck.portrait), w: S.portrait.w, h: S.portrait.h, ...box }));
-  S.portraitBuiltAt = Date.now(); await save(); render();
+  download("portrait.enc", await makePortrait()); render();
   toast("portrait.enc erstellt. Bitte ebenfalls ins Repo neben index.html legen.", 5000);
+}
+
+// ---------- Veröffentlichen: ein Commit direkt ins App-Repo ----------
+let pubState = null; // { phase: "build"|"upload"|"wait"|"online"|"error", text }
+const portraitSig = () => S.portrait ? S.portrait.name + "|" + S.portrait.w + "x" + S.portrait.h + "|" + S.portrait.full.length + "|" + S.ck.portrait : "";
+async function publish() {
+  if (!S.gh || !S.gh.token) return connectRepo();
+  const setP = (phase, text) => { pubState = { phase, text }; if (tab === "content") render(); };
+  try {
+    setP("build", "Verschlüssele …");
+    const content = await makeContent();
+    const generated = JSON.parse(content).generated;
+    const files = [{ path: "content.enc", text: content }];
+    const withPortrait = S.portrait && S.portraitPublished !== portraitSig();
+    if (withPortrait) { setP("build", "Verschlüssele das Puzzle-Bild …"); files.push({ path: "portrait.enc", text: await makePortrait() }); }
+    setP("upload", "Sende an GitHub …");
+    const o = S.gh.owner, r = appRepo(), base = `/repos/${o}/${r}`;
+    const info = await gh(base); const branch = info.default_branch || "main";
+    if (info.permissions && !info.permissions.push) { const e = new Error("Kein Schreibrecht auf " + r); e.status = 403; throw e; }
+    const ref = await gh(`${base}/git/ref/heads/${encodeURIComponent(branch)}`);
+    const parent = await gh(`${base}/git/commits/${ref.object.sha}`);
+    const tree = [];
+    for (const f of files) {
+      const blob = await gh(`${base}/git/blobs`, false, "POST", { content: f.text, encoding: "utf-8" });
+      tree.push({ path: f.path, mode: "100644", type: "blob", sha: blob.sha });
+    }
+    const t = await gh(`${base}/git/trees`, false, "POST", { base_tree: parent.tree.sha, tree });
+    const c = await gh(`${base}/git/commits`, false, "POST", { message: "Inhalte aktualisiert (Werkstatt " + CONFIG.env + ")" + (withPortrait ? " + Puzzle-Bild" : ""), tree: t.sha, parents: [ref.object.sha] });
+    await gh(`${base}/git/refs/heads/${encodeURIComponent(branch)}`, false, "PATCH", { sha: c.sha, force: false });
+    if (withPortrait) S.portraitPublished = portraitSig();
+    S.publishedAt = Date.now(); S.publishedGen = generated; await save();
+    if (S.her && S.daykeysFor !== S.her.id) await uploadDaykeys(true);
+    setP("wait", "Gesendet ✓ GitHub veröffentlicht gerade (meist 1–2 Minuten) …");
+    for (let i = 0; i < 30; i++) {
+      await sleep(8000);
+      try { const j = await (await fetch("../content.enc?ts=" + Date.now(), { cache: "no-store" })).json(); if (j.generated === generated) { setP("online", "Online ✓ Ihre App holt sich die neuen Inhalte beim nächsten Öffnen."); return; } } catch {}
+    }
+    setP("wait", "Gesendet ✓ GitHub braucht heute etwas länger. Unter „Actions“ im Repo siehst du den Stand.");
+  } catch (e) { setP("error", "Veröffentlichen fehlgeschlagen: " + ghError(e)); }
 }
 async function releasePortrait() {
   const close = sheet(h("h3", {}, "Puzzle-Bild freigeben?"),
