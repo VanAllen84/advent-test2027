@@ -282,8 +282,11 @@ function vault(dbName) {
       if (!key) throw new Error("gesperrt");
       await db.set("vault", { v: 1, salt: b64u(salt), box: await aesSeal(key, state) });
     },
+    // großer Zusatzspeicher (z. B. Bilder): gleicher Schlüssel, wird aber nur bei Bedarf geschrieben
+    async saveExtra(name, obj) { if (!key) throw new Error("gesperrt"); await db.set("x:" + name, { v: 1, box: await aesSeal(key, obj) }); },
+    async loadExtra(name) { const v = await db.get("x:" + name); if (!v || !key) return null; try { return await aesOpen(key, v.box); } catch { return null; } },
     lock() { key = null; },
-    async wipe() { key = null; await db.del("vault"); },
+    async wipe() { key = null; await db.del("vault"); await db.del("x:media"); },
     get unlocked() { return !!key; },
   };
 }
@@ -491,7 +494,7 @@ function applyMarks() {
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m5-5";
+const APP_VERSION = "m5-6";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -512,7 +515,13 @@ const NOTES = { // ✎ warme Standardtexte
 const V = vault("advent27-editor-" + CONFIG.env);
 let S = null, K = null, tab = "inbox", hiddenAt = 0, pollTimer = null, pairTimer = null, syncing = false;
 const api = workerApi(CONFIG.worker, () => (S && K ? { id: S.deviceId, sigPriv: K.sigPriv } : null));
-const save = () => V.save(S);
+// Bilder und Porträt liegen in einem eigenen verschlüsselten Speicher (x:media) und werden nur bei Änderungen geschrieben.
+const save = () => V.save({ ...S, images: undefined, portrait: undefined, mediaSplit: true });
+const saveMedia = () => V.saveExtra("media", { images: S.images || {}, portrait: S.portrait || null });
+async function loadMedia() {
+  if (!S.mediaSplit) { await saveMedia(); await save(); return; } // Umzug aus älterer Version
+  const m = await V.loadExtra("media"); if (m) { S.images = m.images || {}; S.portrait = m.portrait || null; }
+}
 const appUrl = () => new URL("../", location.href).href;
 function ensureState() {
   S.vouchers = S.vouchers || {}; S.unlocked = S.unlocked || {}; S.absent = S.absent || null; S.absentUsed = S.absentUsed || {};
@@ -535,7 +544,7 @@ function renderNewsbar() {
   const n = NEWS.length;
   document.body.append(h("button", { class: "newsbar", onclick: () => goNews(NEWS[0]) }, n === 1 ? "Noch etwas Neues ›" : n + " weitere Neuigkeiten ›"));
 }
-async function routePush() { if (!S || !pushOpen) return; await sync(true); pushOpen = false; if (NEWS.length) goNews(NEWS[0]); }
+async function routePush() { if (!S || !pushOpen) return; await sync(true); pushOpen = false; if (NEWS.length) goNews(NEWS[0]); else if (nextToHide()) { tab = "days"; render(); } }
 onPushOpen = () => { routePush(); };
 function sheet(...nodes) {
   const bg = h("div", { class: "sheet-bg", onclick: (e) => { if (e.target === bg) bg.remove(); } },
@@ -626,7 +635,7 @@ function showUnlock() {
   stopPolling();
   pinPad("Werkstatt 2027", "PIN eingeben", async (pin, msg) => {
     msg.textContent = "Einen Moment …";
-    try { S = await V.unlock(pin); K = await importDeviceKeys(S.keys); ensureState(); enterMain(); }
+    try { S = await V.unlock(pin); K = await importDeviceKeys(S.keys); await loadMedia(); ensureState(); enterMain(); }
     catch { msg.textContent = "PIN falsch."; return true; }
   });
 }
@@ -639,12 +648,29 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // ======================= Hauptbereich =======================
+async function pushReminder() {
+  if (!S.her) return;
+  S.reminder = S.reminder || { on: true, time: "20:00" };
+  const hidden = Object.keys(S.hidden || {}).map(Number).filter((d) => S.hidden[d]);
+  try { await api("PUT", "/reminder", { on: !!S.reminder.on, time: S.reminder.time, hidden }); S.reminderSent = Date.now(); } catch {}
+}
+async function fetchStatus() {
+  try { const r = await api("GET", "/status"); S.herSeen = r.herLastSeen || null; S.reminderSrv = r.reminder || null; } catch {}
+}
+function seenText() {
+  if (!S.herSeen) return "noch nicht";
+  const d = new Date(S.herSeen), n = new Date();
+  const same = d.toDateString() === n.toDateString(), y = new Date(n - 86400000).toDateString() === d.toDateString();
+  return (same ? "heute" : y ? "gestern" : d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })) + " " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+}
 async function enterMain(startTab) {
   if (startTab) tab = startTab;
   render();
   await sync(true);
+  await fetchStatus(); if (S.her && (!S.reminderSrv || JSON.stringify(S.reminderSrv.hidden || []) !== JSON.stringify(Object.keys(S.hidden || {}).map(Number).filter((d) => S.hidden[d]).sort((a, b) => a - b)))) await pushReminder();
+  render();
   startPolling();
-  if (pushOpen) { pushOpen = false; if (NEWS.length) goNews(NEWS[0]); }
+  if (pushOpen) { pushOpen = false; if (NEWS.length) goNews(NEWS[0]); else if (nextToHide()) { tab = "days"; render(); } }
 }
 const openOffers = () => Object.values(S.offers).filter((o) => o.status === "open").sort((a, b) => a.ts - b.ts);
 const swapRequests = () => Object.values(S.vouchers).filter((v) => v.swap && v.status === "offen");
@@ -658,11 +684,19 @@ function render() {
   }
   stopPairPoll();
   const n = openOffers().length + swapRequests().length + Object.values(S.wishes || {}).filter((w) => w.status === "offen").length;
-  const nv = Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1) ? 0 : Object.values(S.vouchers).filter((v) => v.status === "offen").length;
+  const nv = Object.values(S.vouchers).filter((v) => v.status === "offen").length;
   const tabs = [["inbox", "Eingang"], ["days", "Tage"], ["vouchers", "Gutscheine"], ["connect", "Verbindung"], ["content", "Inhalte"], ["more", "Mehr"]];
   const bar = h("div", { class: "tabs" }, ...tabs.map(([id, label]) => h("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; render(); } }, label, id === "inbox" && n ? h("span", { class: "badge" }, String(n)) : "", id === "vouchers" && nv ? h("span", { class: "badge" }, String(nv)) : "")));
   const body = { inbox: viewInbox, days: viewDays, vouchers: viewVouchers, connect: viewConnect, content: viewContent, more: viewMore }[tab]();
-  show(h("h1", {}, "Werkstatt"), bar, body);
+  show(h("h1", {}, "Werkstatt"), backupBanner(), bar, body);
+}
+function backupBanner() {
+  if (!S.content) return "";
+  const age = S.lastBackup ? Math.floor((Date.now() - S.lastBackup) / 86400000) : null;
+  if (age !== null && age < 7) return "";
+  return h("div", { class: "card small", style: "border-color:var(--gold);margin-bottom:.8rem;display:flex;gap:.6rem;align-items:center;justify-content:space-between" },
+    h("span", {}, age === null ? "Noch kein Backup. Ohne Backup sind bei einem Handyverlust alle Schlüssel weg." : "Letztes Backup vor " + age + " Tagen."),
+    h("button", { class: "ghost", style: "flex:none;min-height:36px;padding:.2rem .8rem", onclick: exportBackup }, "Jetzt sichern"));
 }
 
 // ---------- Eingang ----------
@@ -718,6 +752,7 @@ function summaryLine() {
   if (ow) parts.push(h("span", {}, " · ⭐ " + ow + (ow === 1 ? " Wunsch offen" : " Wünsche offen")));
   const ov = Object.values(S.vouchers).filter((v) => v.status === "offen").length;
   if (ov) parts.push(h("span", {}, " · ✦ " + ov + " offene Gutscheine"));
+  parts.push(h("div", { class: "small muted", style: "margin-top:.2rem" }, "Ihre App zuletzt aktiv: " + seenText()));
   return h("div", { class: "summary" }, ...parts);
 }
 function history() {
@@ -793,7 +828,7 @@ function viewDays() {
     wrap.append(h("div", { class: "card", style: "border-color:var(--gold)" },
       h("h3", {}, "Als Nächstes verstecken: Tag " + nd),
       h("dl", { class: "kv" }, h("dt", {}, "Versteck"), h("dd", {}, c.hiding || "–"), h("dt", {}, "Wort"), h("dd", {}, c.solution)),
-      h("div", { class: "row", style: "margin-top:.6rem" }, h("button", { onclick: async () => { S.hidden[nd] = Date.now(); await save(); render(); } }, "Versteckt ✓"))));
+      h("div", { class: "row", style: "margin-top:.6rem" }, h("button", { onclick: async () => { S.hidden[nd] = Date.now(); await save(); render(); pushReminder().then(save); } }, "Versteckt ✓"))));
   }
   for (let d = 1; d <= 24; d++) {
     const c = S.content.days[d];
@@ -848,9 +883,9 @@ function viewVouchersList() {
   const list = Object.values(S.vouchers).sort((a, b) => b.ts - a.ts);
   if (!list.length) return h("p", { class: "card muted" }, "Noch keine Gutscheine.");
   const nOpen = list.filter((v) => v.status === "offen").length;
-  const closed = Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1);
+  const closed = false; // unbegrenzt gültig
   return h("div", { class: "list" },
-    closed ? h("p", { class: "card small" }, "Ab 1. Februar gelten offene Gutscheine als erlassen.") : nOpen ? h("p", {}, h("span", { class: "pill wait" }, nOpen === 1 ? "1 Gutschein offen" : nOpen + " Gutscheine offen")) : "",
+    nOpen ? h("p", {}, h("span", { class: "pill wait" }, nOpen === 1 ? "1 Gutschein offen" : nOpen + " Gutscheine offen")) : "",
     ...list.map((v) => {
       const st = closed && v.status === "offen" ? "erlassen" : v.status;
       return h("div", { class: "card", "data-nk": "v-" + v.id },
@@ -1088,6 +1123,8 @@ function parseCatalog(text) {
 const PORTRAIT_RE = /^(portrait|porträt|portraet|puzzle|familienbild)[^/]*\.(jpe?g|png|webp)$/i;
 async function processPortrait(file) {
   const u8 = new Uint8Array(await file.arrayBuffer());
+  const src = b64u(await sha256(u8)).slice(0, 16);   // Fingerabdruck des Originals
+  if (S.portrait && S.portrait.src === src) return S.portrait; // unverändert: nichts neu berechnen
   const type = sniffImage(u8); if (!type) throw new Error("Puzzle-Bild: unbekanntes Format");
   const url = URL.createObjectURL(new Blob([u8], { type }));
   let im; try { im = await loadImg(url); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
@@ -1110,9 +1147,10 @@ async function processPortrait(file) {
     t.getContext("2d").drawImage(big, (i % 4) * 240, Math.floor(i / 4) * 240, 240, 240, 0, 0, 240, 240);
     tiles.push(b64u(new Uint8Array(await (await new Promise((r) => t.toBlob(r, "image/jpeg", 0.85))).arrayBuffer())));
   }
-  const pos = [...Array(24).keys()]; for (let i = 23; i > 0; i--) { const j = rand(1)[0] % (i + 1); [pos[i], pos[j]] = [pos[j], pos[i]]; }
+  let pos = S.portrait && Array.isArray(S.portrait.pos) && S.portrait.pos.length === 24 ? S.portrait.pos.slice() : null; // Positionen bleiben gleich
+  if (!pos) { pos = [...Array(24).keys()]; for (let i = 23; i > 0; i--) { const j = rand(1)[0] % (i + 1); [pos[i], pos[j]] = [pos[j], pos[i]]; } }
   const prev = document.createElement("canvas"); prev.width = 120; prev.height = 180; prev.getContext("2d").drawImage(big, 0, 0, 120, 180);
-  return { full, w: fw, h: fh, tiles, pos, preview: prev.toDataURL("image/jpeg", 0.7), name: file.name.split("/").pop() };
+  return { full, w: fw, h: fh, tiles, pos, src, preview: prev.toDataURL("image/jpeg", 0.7), name: file.name.split("/").pop() };
 }
 
 async function importContent(file) {
@@ -1160,6 +1198,7 @@ async function importContent(file) {
     }
     if (days) S.daykeysFor = null;
     S.contentImportedAt = Date.now(); await save();
+    if (okPics || portFile) await saveMedia();
     const parts = [days ? Object.keys(days).length + " Tage" : "", okPics ? okPics + (okPics === 1 ? " Bild" : " Bilder") : "", cat ? cat.n3 + cat.n2 + " Aufgaben" : "", portFile && S.portrait && S.portrait.name === base(portFile) ? "Puzzle-Bild" : ""].filter(Boolean);
     toast(parts.join(", ") + " importiert ✨", 4000);
     let closeF; if (failed.length) closeF = sheet(h("h3", {}, failed.length + (failed.length === 1 ? " Bild" : " Bilder") + " nicht übernommen"),
@@ -1252,7 +1291,7 @@ async function makeContent() {
     out.days[d] = {
       kid: await kidOf(S.ck.day[d]),
       thumb: img ? img.thumb : null,
-      img: img ? await aesSeal(unb64u(S.ck.day[d]), img.full) : null,
+      imgb: img ? await aesSealBytes(unb64u(S.ck.day[d]), unb64u(img.full)) : null,
       blob: await aesSeal(unb64u(S.ck.day[d]), { day: Number(d), title: c.title, letter, solution, offers: c.offers }),
       tips: await Promise.all([1, 2, 3].map((l) => aesSeal(unb64u(S.ck.tip[d + "-" + l]), c.tips[l - 1]))),
     };
@@ -1271,7 +1310,7 @@ async function makeContent() {
       const p = S.portrait.pos[Number(d) - 1];
       tiles[d] = { p, box: await aesSeal(await tileKey(c.solution, S.salts[d]), S.portrait.tiles[p]) };
     }
-    out.portrait = { cols: 4, rows: 6, kid: await kidOf(S.ck.portrait), w: S.portrait.w, h: S.portrait.h, salt: S.ck.portraitSalt,
+    out.portrait = { cols: 4, rows: 6, kid: await kidOf(S.ck.portrait), ver: S.portrait.src || null, w: S.portrait.w, h: S.portrait.h, salt: S.ck.portraitSalt,
       wrapAll: words.every(Boolean) ? await aesSeal(await allKey(words, S.ck.portraitSalt), S.ck.portrait) : null, tiles };
   }
   S.contentBuiltAt = Date.now(); await save(); render();
@@ -1357,9 +1396,21 @@ function viewMore() {
     else pushBox.append(h("p", { class: "small muted" }, st === "granted" ? "Erlaubt." : "Bei neuen Angeboten kurz Bescheid bekommen."),
       h("button", { class: "ghost", onclick: async (e) => { e.target.disabled = true; try { await enablePush(api); toast("Benachrichtigungen an ✨"); } catch (x) { toast(x.message, 5000); } e.target.disabled = false; } }, st === "granted" ? "Neu verbinden" : "Erlauben"));
   });
+  S.reminder = S.reminder || { on: true, time: "20:00" };
+  const time = h("input", { type: "time", value: S.reminder.time, style: "max-width:9rem", onchange: async () => { if (!/^\d{2}:\d{2}$/.test(time.value)) return; S.reminder.time = time.value; await save(); await pushReminder(); await save(); toast("Gespeichert ✨"); } });
+  const sw = h("button", { class: "switch", role: "switch", "aria-label": "Abendliche Erinnerung", "aria-checked": String(!!S.reminder.on), onclick: async () => {
+    S.reminder.on = !S.reminder.on; sw.setAttribute("aria-checked", String(S.reminder.on)); time.disabled = !S.reminder.on; await save(); await pushReminder(); await save(); } });
+  time.disabled = !S.reminder.on;
+  const remBox = h("div", { class: "card stack" },
+    h("div", { class: "switchrow" }, h("div", {}, h("h3", { style: "margin:0" }, "Abendliche Erinnerung"),
+      h("p", { class: "small muted", style: "margin:.2rem 0 0" }, "Vom 30.11. bis 23.12. erinnert dich die Werkstatt an das Türchen für morgen. Ist es schon als „versteckt ✓“ markiert, kommt nichts.")), sw),
+    h("div", { class: "row" }, h("label", { style: "margin:0" }, "Uhrzeit"), time,
+      CONFIG.env === "test" ? h("button", { class: "quiet", onclick: async () => { try { const r = await api("POST", "/reminder/test", {}); toast(r.sent ? "Test-Erinnerung gesendet ✨" : "Keine Benachrichtigung möglich (Push eingerichtet?)", 5000); } catch (e) { toast(e.message, 5000); } } }, "Jetzt testen") : ""),
+    S.her ? h("p", { class: "small muted" }, "Ihre App zuletzt aktiv: " + seenText()) : "");
   return h("div", { class: "stack" },
     viewAbsent(),
     pushBox,
+    remBox,
     h("div", { class: "card stack" },
       h("h3", {}, "Ihre App"), h("p", { class: "small muted" }, "Adresse ihres Kalenders:"), h("div", { class: "code" }, appUrl())),
     h("div", { class: "card stack" },
@@ -1384,6 +1435,7 @@ function exportBackup() {
         const salt = rand(16); const key = await deriveKey(p1.value, salt, 600000);
         const file = { kind: "werkstatt-backup", v: 1, env: CONFIG.env, created: new Date().toISOString(), salt: b64u(salt), box: await aesSeal(key, { ...S, gh: S.gh ? { ...S.gh, token: null } : null }) };
         close(); download(`werkstatt-backup-${CONFIG.env}-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(file));
+        S.lastBackup = Date.now(); await save(); render();
         toast("Backup erstellt. Sicher aufbewahren, nicht ins Repo.", 5000);
       } }, "Erstellen"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
 }
@@ -1401,7 +1453,7 @@ function restoreBackup() {
           const key = await deriveKey(pw.value, unb64u(j.salt), 600000);
           const state = await aesOpen(key, j.box).catch(() => { throw new Error("Passwort falsch"); });
           close();
-          choosePin(async (pin) => { S = state; ensureState(); await V.create(pin, S); K = await importDeviceKeys(S.keys); toast("Wiederhergestellt ✨"); enterMain("inbox"); });
+          choosePin(async (pin) => { S = state; ensureState(); await V.create(pin, S); await saveMedia(); K = await importDeviceKeys(S.keys); toast("Wiederhergestellt ✨"); enterMain("inbox"); });
         } catch (e) { toast("Laden fehlgeschlagen: " + e.message, 5000); }
       } }, "Laden"), h("button", { class: "quiet", onclick: () => close() }, "Abbrechen")));
 }
@@ -1472,7 +1524,7 @@ async function makeVapid() {
 function changePin() {
   pinPad("Aktuelle PIN", "", async (old, msg) => {
     try { await V.unlock(old); } catch { msg.textContent = "PIN falsch."; return true; }
-    choosePin(async (p) => { await V.create(p, S); toast("PIN geändert ✨"); render(); });
+    choosePin(async (p) => { await V.create(p, S); await saveMedia(); toast("PIN geändert ✨"); render(); });
   });
 }
 
@@ -1510,6 +1562,8 @@ async function sync(silent) {
     if (ids.length) { await save(); await api("POST", "/ack", { ids }); }
   } catch (e) { if (!silent) toast(e.offline ? "Keine Verbindung zum Worker." : "Fehler: " + e.message); }
   finally { syncing = false; }
+  if (S && S.her && !S.reminderSent) { await pushReminder(); await save(); }
+  if (S && S.her && (!S.statusAt || Date.now() - S.statusAt > 60000)) { S.statusAt = Date.now(); await fetchStatus(); }
   if (fresh) toast(fresh === 1 ? "Etwas Neues im Eingang ✨" : fresh + " Neuigkeiten im Eingang ✨");
   if (fresh || !silent) render();
 }

@@ -414,8 +414,11 @@ function vault(dbName) {
       if (!key) throw new Error("gesperrt");
       await db.set("vault", { v: 1, salt: b64u(salt), box: await aesSeal(key, state) });
     },
+    // großer Zusatzspeicher (z. B. Bilder): gleicher Schlüssel, wird aber nur bei Bedarf geschrieben
+    async saveExtra(name, obj) { if (!key) throw new Error("gesperrt"); await db.set("x:" + name, { v: 1, box: await aesSeal(key, obj) }); },
+    async loadExtra(name) { const v = await db.get("x:" + name); if (!v || !key) return null; try { return await aesOpen(key, v.box); } catch { return null; } },
     lock() { key = null; },
-    async wipe() { key = null; await db.del("vault"); },
+    async wipe() { key = null; await db.del("vault"); await db.del("x:media"); },
     get unlocked() { return !!key; },
   };
 }
@@ -623,7 +626,7 @@ function applyMarks() {
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m5-5";
+const APP_VERSION = "m5-6";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const WISH_EX = [ // ✎ Beispiele für Wünsche, von zart (Woche 1) bis mutig (Woche 4)
   "Frühstück ans Bett am Sonntag",
@@ -653,7 +656,7 @@ const simNow = () => {
 const api = workerApi(CONFIG.worker, () => (S && K ? { id: S.deviceId, sigPriv: K.sigPriv } : null), simNow);
 const nowEff = () => simNow() || Date.now();
 const readOnly = () => nowEff() >= berlinMidnight(CONFIG.year + 1, 0, 6);      // ab 6. Januar: Lesemodus
-const vouchersClosed = () => nowEff() >= berlinMidnight(CONFIG.year + 1, 1, 1); // ab 1. Februar: Rest erlassen
+const vouchersClosed = () => false; // Gutscheine und Wünsche gelten unbegrenzt
 const openVoucherCount = () => vouchersClosed() ? 0 : S.vouchers.filter((v) => v.status === "offen").length;
 function absentActive() {
   if (!S || !S.absent || !S.absent.on) return false;
@@ -1030,10 +1033,11 @@ function wishExample() {
 // ---- Bilder der Türchen: gesperrt = stark verpixelt (öffentliche 8×8-Vorschau), verfügbar = leicht verpixelt, geöffnet = scharf
 async function dayImage(d) {
   if (dec.imgs[d]) return dec.imgs[d];
-  const box = CONTENT && CONTENT.days && CONTENT.days[d] && CONTENT.days[d].img;
+  const cd = CONTENT && CONTENT.days && CONTENT.days[d];
+  const box = cd && (cd.imgb || cd.img);
   if (!box || !hasDay(d)) return null;
-  const b64 = await aesOpen(unb64u(S.dayKeys[d]), box);
-  const url = URL.createObjectURL(new Blob([unb64u(b64)], { type: "image/jpeg" }));
+  const bytes = cd.imgb ? await aesOpenBytes(unb64u(S.dayKeys[d]), cd.imgb) : unb64u(await aesOpen(unb64u(S.dayKeys[d]), box));
+  const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
   const im = new Image(); im.src = url; await im.decode().catch(() => {});
   const c = document.createElement("canvas"); c.width = c.height = 18;
   c.getContext("2d").drawImage(im, 0, 0, 18, 18);
@@ -1354,11 +1358,14 @@ function showReward(d, tile) {
 async function unlockTiles() {
   const P = CONTENT && CONTENT.portrait; const got = [];
   if (!P) return got;
+  const ver = P.ver || P.kid;
+  const reset = S.tilesVer !== ver;
+  if (reset) { S.tiles = {}; S.tilesNew = {}; S.tilesVer = ver; }
   for (const [d, w] of Object.entries(S.words)) {
     if (S.tiles[d] || !P.tiles[d]) continue;
     try {
       const dc = await dayContent(Number(d)); if (!dc) continue;
-      S.tiles[d] = { p: P.tiles[d].p, img: await aesOpen(await tileKey(w, dc.solution.salt), P.tiles[d].box) }; S.tilesNew[d] = true; got.push(d);
+      S.tiles[d] = { p: P.tiles[d].p, img: await aesOpen(await tileKey(w, dc.solution.salt), P.tiles[d].box) }; if (!reset) S.tilesNew[d] = true; got.push(d);
     } catch {}
   }
   if (!S.portraitKey && P.wrapAll && Object.keys(S.words).length >= 24) {
@@ -1770,7 +1777,7 @@ function showVouchers() {
   show(
     h("h1", { style: "margin:.4rem 0 1rem" }, "Deine Schatzkiste"),
     openVoucherCount() ? h("p", {}, h("span", { class: "pill wait" }, openVoucherCount() === 1 ? "1 Gutschein offen" : openVoucherCount() + " Gutscheine offen")) : "",
-    h("p", { class: "small muted" }, closed ? "Alles, was noch übrig ist, schenkt dir der Verehrer. ✨" : "Hier sammeln sich deine Gutscheine. Einlösen, wann immer es sich richtig anfühlt. Bis Ende Januar, ganz ohne Eile."),
+    h("p", { class: "small muted" }, closed ? "Alles, was noch übrig ist, schenkt dir der Verehrer. ✨" : "Hier sammeln sich deine Gutscheine. Einlösen, wann immer es sich richtig anfühlt, ganz ohne Eile."),
     ...(cards.length ? cards : [h("p", { class: "card muted" }, "Noch leer. Hier sammeln sich die Gutscheine aus deinen Angeboten.")]),
   );
 }
