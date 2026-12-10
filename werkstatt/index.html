@@ -120,6 +120,28 @@ html, body, button, input, a { touch-action: manipulation; }           /* kein D
 .code { font-family: ui-monospace, monospace; font-size: .78rem; word-break: break-all; background: var(--surface2); padding: .6rem; border-radius: 8px; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: .2rem .9rem; font-size: .92rem; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+/* ---- m5-4: Eingang ---- */
+.ihead { display: flex; align-items: center; justify-content: space-between; margin: .2rem 0 .6rem; }
+.ihead h3 { margin: 0; }
+.refresh { min-height: 36px; width: 36px; padding: 0; border-radius: 50%; font-size: 1.1rem; }
+.calm { color: var(--muted); font-size: .92rem; padding: .7rem .9rem; border: 1px dashed var(--line); border-radius: var(--radius); }
+.summary { font-size: .9rem; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .9rem; margin: 1rem 0 1.2rem; line-height: 1.6; }
+.summary b { color: var(--glow); font-weight: 600; }
+.dayblock { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: .6rem; background: var(--surface); }
+.dayblock > summary { list-style: none; cursor: pointer; padding: .7rem .9rem; display: flex; justify-content: space-between; gap: .6rem; align-items: baseline; }
+.dayblock > summary::-webkit-details-marker { display: none; }
+.dayblock > summary .t { font-family: var(--serif); color: var(--glow); }
+.dayblock > summary .f { font-size: .8rem; color: var(--muted); white-space: nowrap; }
+.dayblock[open] > summary { border-bottom: 1px solid var(--line); }
+.ev { display: flex; gap: .6rem; padding: .55rem .9rem; font-size: .9rem; align-items: flex-start; }
+.ev + .ev { border-top: 1px solid #ffffff0d; }
+.ev .ic { flex: none; width: 1.4rem; text-align: center; color: var(--glow); }
+.ev .ic.no { color: var(--muted); }
+.ev .tx { flex: 1; min-width: 0; }
+.ev .meta { font-size: .76rem; color: var(--muted); }
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.clamp.full { display: block; }
+.older > summary { color: var(--muted); font-size: .9rem; margin: .8rem 0 .6rem; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -424,7 +446,7 @@ const allKey = (words, saltB64) => deriveKey("all|" + words.map(normalizeWord).j
 
 // ======================= Konfiguration =======================
 const CONFIG = { env: "test", worker: "https://kalender27-worker-test.solitary-bird-2ffc.workers.dev", year: 2027 };
-const APP_VERSION = "m5-3";
+const APP_VERSION = "m5-4";
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 const ABSENT_TASKS = [ // ✎ Abwesend-Aufgaben (1a, 2a, 3a)
   "Ich schicke dir eine Nachricht, die dich schneller nach Hause kommen lässt.",
@@ -579,8 +601,8 @@ function render() {
     return;
   }
   stopPairPoll();
-  const n = openOffers().length + swapRequests().length;
-  const nv = (Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1) ? 0 : Object.values(S.vouchers).filter((v) => v.status === "offen").length) + Object.values(S.wishes || {}).filter((w) => w.status === "offen").length;
+  const n = openOffers().length + swapRequests().length + Object.values(S.wishes || {}).filter((w) => w.status === "offen").length;
+  const nv = Date.now() >= berlinMidnight(CONFIG.year + 1, 1, 1) ? 0 : Object.values(S.vouchers).filter((v) => v.status === "offen").length;
   const tabs = [["inbox", "Eingang"], ["days", "Tage"], ["vouchers", "Gutscheine"], ["connect", "Verbindung"], ["content", "Inhalte"], ["more", "Mehr"]];
   const bar = h("div", { class: "tabs" }, ...tabs.map(([id, label]) => h("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; render(); } }, label, id === "inbox" && n ? h("span", { class: "badge" }, String(n)) : "", id === "vouchers" && nv ? h("span", { class: "badge" }, String(nv)) : "")));
   const body = { inbox: viewInbox, days: viewDays, vouchers: viewVouchers, connect: viewConnect, content: viewContent, more: viewMore }[tab]();
@@ -589,18 +611,20 @@ function render() {
 
 // ---------- Eingang ----------
 function viewInbox() {
-  const list = h("div", { class: "list" });
-  const open = openOffers();
-  if (!S.her) list.append(h("p", { class: "card muted" }, "Noch keine Verbindung zu ihrer App. Siehe „Verbindung“."));
-  else if (!open.length && !swapRequests().length) list.append(h("p", { class: "card muted" }, "Gerade keine offenen Angebote. ✨"));
-  for (const v of swapRequests()) {
-    list.append(h("div", { class: "card" },
+  const open = openOffers(), swaps = swapRequests();
+  const wishes = Object.values(S.wishes || {}).filter((w) => w.status === "offen").sort((a, b) => a.ts - b.ts);
+  const refresh = h("button", { class: "ghost refresh", "aria-label": "Jetzt abrufen", title: "Jetzt abrufen", onclick: async () => { await sync(); toast("Aktualisiert."); } }, "↻");
+  const todo = h("div", { class: "list" });
+  if (!S.her) todo.append(h("p", { class: "calm" }, "Noch keine Verbindung zu ihrer App. Siehe „Verbindung“."));
+  else if (!open.length && !swaps.length && !wishes.length) todo.append(h("p", { class: "calm" }, "Gerade ist nichts zu entscheiden. ✨"));
+  for (const v of swaps) {
+    todo.append(h("div", { class: "card" },
       h("div", { class: "row" }, h("span", { class: "pill wait" }, "Tauschwunsch"), h("span", { class: "small muted" }, `Tag ${v.day} · Tipp ${v.level}`)),
       h("p", { class: "small muted" }, "Bisher: „" + v.text + "“"), h("p", { class: "quote" }, "Neu: „" + v.swap + "“"),
       h("div", { class: "row" }, h("button", { onclick: () => decideSwap(v, true) }, "Tausch annehmen"), h("button", { class: "quiet", onclick: () => decideSwap(v, false) }, "Ablehnen"))));
   }
   for (const o of open) {
-    list.append(h("div", { class: "card" },
+    todo.append(h("div", { class: "card" },
       h("div", { class: "row" }, h("span", { class: "pill wait" }, `Tag ${o.day} · Tipp ${o.level}`), o.kind === "freitipp" ? h("span", { class: "pill" }, "Frei-Tipp") : "", o.edited ? h("span", { class: "pill" }, "✎ angepasst") : "", h("span", { class: "small muted" }, fmt(o.received || o.ts))),
       h("p", { class: "quote" }, "„" + o.text + "“"),
       h("div", { class: "row" },
@@ -608,13 +632,66 @@ function viewInbox() {
         h("button", { class: "ghost", onclick: () => decide(o, "counter") }, "Gegenangebot"),
         h("button", { class: "quiet", onclick: () => decide(o, "reject") }, "Ablehnen"))));
   }
-  const past = Object.values(S.offers).filter((o) => o.status !== "open").sort((a, b) => b.ts - a.ts).slice(0, 30);
-  const label = { accepted: ["angenommen", "ok"], counter: ["Gegenangebot", "wait"], rejected: ["abgelehnt", ""], withdrawn: ["zurückgezogen", ""] };
-  const kindLabel = (o) => o.auto ? " (abwesend, automatisch)" : o.kind === "freitipp" ? " (Frei-Tipp)" : o.viaCounter ? " (dein Gegenangebot)" : "";
-  return h("div", {}, list,
-    past.length ? h("h3", { style: "margin-top:1.6rem" }, "Verlauf") : "",
-    ...past.map((o) => h("p", { class: "small" }, h("span", { class: "pill " + ((label[o.status] || [])[1] || "") }, (label[o.status] || [o.status])[0]), ` Tag ${o.day} · Tipp ${o.level}${kindLabel(o)}: „${o.text}“`)),
-    h("p", { class: "small muted", style: "margin-top:1rem" }, h("button", { class: "quiet", onclick: async () => { await sync(); toast("Aktualisiert."); } }, "Jetzt abrufen")));
+  for (const w of wishes) {
+    todo.append(h("div", { class: "card" },
+      h("div", { class: "row" }, h("span", { class: "pill wait" }, "⭐ Wunsch"), h("span", { class: "small muted" }, fmt(w.ts))),
+      h("p", { class: "quote" }, "„" + w.text + "“"),
+      h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => wishDone(w) }, "Erfüllt ✓"))));
+  }
+  return h("div", {},
+    h("div", { class: "ihead" }, h("h3", {}, "Zu entscheiden"), refresh),
+    todo, summaryLine(), history());
+}
+function decDay(ts) { // Tag im Dezember (MEZ) oder 0
+  const t = new Date(ts + 3600000); return t.getUTCFullYear() === CONFIG.year && t.getUTCMonth() === 11 ? t.getUTCDate() : 0;
+}
+function summaryLine() {
+  if (!S.her) return "";
+  const today = decDay(Date.now());
+  const parts = [];
+  if (today >= 1 && today <= 24) {
+    const f = S.found[today];
+    parts.push(h("span", {}, "Heute: ", h("b", {}, "Tür " + today), " · " + (f ? "gefunden ✓" + (f.via === "wort" ? " mit Wort" : "") : "noch nicht gefunden")));
+    const acc = Object.values(S.offers).filter((o) => o.day === today && o.status === "accepted").length;
+    if (acc) parts.push(h("span", {}, " · " + acc + (acc === 1 ? " Angebot" : " Angebote") + " angenommen"));
+  } else {
+    const nf = Object.keys(S.found).length;
+    parts.push(h("span", {}, h("b", {}, nf + " von 24"), " Verstecke gefunden"));
+  }
+  const ow = Object.values(S.wishes || {}).filter((w) => w.status === "offen").length;
+  if (ow) parts.push(h("span", {}, " · ⭐ " + ow + (ow === 1 ? " Wunsch offen" : " Wünsche offen")));
+  const ov = Object.values(S.vouchers).filter((v) => v.status === "offen").length;
+  if (ov) parts.push(h("span", {}, " · ✦ " + ov + " offene Gutscheine"));
+  return h("div", { class: "summary" }, ...parts);
+}
+function history() {
+  const by = {};
+  const add = (d, ev) => { if (d >= 1 && d <= 24) (by[d] = by[d] || []).push(ev); };
+  const icon = { accepted: ["✓", ""], counter: ["↔", ""], rejected: ["✕", "no"], withdrawn: ["↩", "no"] };
+  const word = { accepted: "angenommen", counter: "Gegenangebot", rejected: "abgelehnt", withdrawn: "zurückgezogen" };
+  for (const o of Object.values(S.offers)) {
+    if (o.status === "open") continue;
+    const extra = o.auto ? " · abwesend, automatisch" : o.kind === "freitipp" ? " · Frei-Tipp" : o.viaCounter ? " · dein Gegenangebot" : "";
+    add(o.day, { ts: o.decided || o.ts, ic: icon[o.status] || ["•", ""], meta: "Tipp " + o.level + " · " + (word[o.status] || o.status) + extra,
+      text: o.text + (o.status === "counter" && o.counterText ? " → „" + o.counterText + "“" : "") });
+  }
+  for (const [d, f] of Object.entries(S.found)) if (f) add(Number(d), { ts: f.ts || 0, ic: ["★", ""], meta: "gefunden " + (f.via === "wort" ? "mit dem Wort" : "per Knopf"), text: "" });
+  for (const w of Object.values(S.wishes || {})) add(decDay(w.ts), { ts: w.ts, ic: ["⭐", w.status === "offen" ? "" : "no"], meta: "Wunsch · " + w.status, text: w.text });
+  const days = Object.keys(by).map(Number).sort((a, b) => b - a);
+  if (!days.length) return "";
+  const block = (d, openIt) => {
+    const evs = by[d].sort((a, b) => b.ts - a.ts);
+    const f = S.found[d]; const title = S.content && S.content.days[d] ? S.content.days[d].title : "";
+    return h("details", { class: "dayblock", open: openIt },
+      h("summary", {}, h("span", { class: "t" }, "Tag " + d + (title ? " · " + title : "")), h("span", { class: "f" }, f ? "gefunden ✓" + (f.via === "wort" ? " (Wort)" : "") : evs.length + (evs.length === 1 ? " Eintrag" : " Einträge"))),
+      ...evs.map((e) => h("div", { class: "ev" }, h("span", { class: "ic " + e.ic[1] }, e.ic[0]),
+        h("div", { class: "tx" }, h("div", { class: "meta" }, e.meta + (e.ts ? " · " + fmt(e.ts) : "")),
+          e.text ? h("div", { class: "clamp", onclick: (x) => x.currentTarget.classList.toggle("full") }, "„" + e.text + "“") : ""))));
+  };
+  const recent = days.slice(0, 3), older = days.slice(3);
+  return h("div", {}, h("h3", { style: "margin-top:.4rem" }, "Verlauf"),
+    ...recent.map((d) => block(d, true)),
+    older.length ? h("details", { class: "older" }, h("summary", {}, "Frühere Tage (" + older.length + ")"), ...older.map((d) => block(d, false))) : "");
 }
 
 function decide(o, kind) {

@@ -1,6 +1,6 @@
 // Advent 2027 · Service Worker (ihre App)
 // VERSION bei jeder Änderung hochzählen!
-const VERSION = "m5-3";
+const VERSION = "m5-4";
 const PREFIX = "advent27-app-" + new URL(self.registration.scope).pathname + "|"; // je Repo getrennt (TEST und LIVE teilen sich die Herkunft)
 const CACHE = PREFIX + VERSION;
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
